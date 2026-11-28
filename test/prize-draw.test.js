@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { normalizePrizeGameInput, pickWeightedPrize, pickLimitedPrize, playPrizeDraw } = require('../src/utils/prizeDraw')
+const { normalizePrizeGameInput, pickWeightedPrize, pickLimitedPrize, pickCustomerTicket, normalizeDrawNumber, playPrizeDraw } = require('../src/utils/prizeDraw')
 
 const future = new Date(Date.now() + 60 * 60 * 1000).toISOString()
 
@@ -34,7 +34,7 @@ test('game input rejects a missing end or a single wheel prize', () => {
   }))
 })
 
-test('egg and lottery chances are absolute percents with a limited quantity', () => {
+test('egg chances are absolute percents with a limited quantity', () => {
   const input = normalizePrizeGameInput({
     kind: 'egg',
     play_cost: 10,
@@ -45,7 +45,7 @@ test('egg and lottery chances are absolute percents with a limited quantity', ()
   assert.equal(input.prizes[0].quantity, 3)
   assert.equal(input.prizes[0].points_reward, 100)
   assert.throws(() => normalizePrizeGameInput({
-    kind: 'lottery',
+    kind: 'egg',
     play_cost: 10,
     ends_at: future,
     prizes: [
@@ -53,6 +53,32 @@ test('egg and lottery chances are absolute percents with a limited quantity', ()
       { name: 'B', weight: 50, quantity: 1, points_reward: 0 },
     ],
   }), /100%/)
+})
+
+test('lottery accepts several prizes with their own points', () => {
+  const input = normalizePrizeGameInput({
+    kind: 'lottery',
+    play_cost: 10,
+    ends_at: future,
+    prizes: [
+      { name: 'รางวัลที่ 1', points_reward: 100 },
+      { name: 'รางวัลที่ 2', points_reward: 50 },
+      { name: 'รางวัลที่ 3', points_reward: 10 },
+    ],
+  })
+  assert.deepEqual(input.prizes.map((item) => item.points_reward), [100, 50, 10])
+  assert.equal(input.prizes[0].weight, 1)
+  assert.throws(() => normalizePrizeGameInput({
+    kind: 'lottery',
+    play_cost: 10,
+    ends_at: future,
+    prizes: [{ name: 'รางวัลที่ 1', points_reward: 0 }],
+  }), /แต้มรางวัล/)
+  assert.equal(normalizeDrawNumber('012345'), '012345')
+  assert.throws(() => normalizeDrawNumber('12345'), /6/)
+  assert.equal(pickCustomerTicket(['111111', '222222'], () => 0), '111111')
+  assert.equal(pickCustomerTicket(['111111', '222222'], () => 0.9), '222222')
+  assert.equal(pickCustomerTicket([]), null)
 })
 
 test('game input rejects chances that do not total 100 percent', () => {

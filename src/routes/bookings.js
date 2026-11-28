@@ -69,7 +69,7 @@ async function assertCustomerAwaitingPaymentBooking(pool, bookingId, shopId, use
   const settings = await getUnpaidExpireSettings(pool, shopId)
   const bookingRes = await pool.query(
     `
-      SELECT id, status, created_at
+      SELECT id, status, created_at, booking_date
       FROM bookings
       WHERE id = $1 AND shop_id = $2 AND user_id = $3
     `,
@@ -832,6 +832,11 @@ router.delete('/:id/payment-slip', auth, async (req, res) => {
 
     await pool.query(`DELETE FROM booking_payment_slips WHERE id = $1`, [slip.id])
     await deleteBookingPaymentSlip(slip.slip_filename)
+    emitBookingChanged(req.shop.id, {
+      type: 'payment_slip_deleted',
+      booking_id: bookingId,
+      booking_date: access.booking.booking_date,
+    })
     res.json({ success: true, message: 'ลบสลิปแล้ว — อัปโหลดใหม่ได้' })
   } catch (err) {
     res.status(500).json({ error: err.message })

@@ -774,6 +774,15 @@ async function ensureSchema() {
     CREATE INDEX IF NOT EXISTS ix_prize_plays_shop_user ON prize_plays (shop_id, user_id, created_at DESC);
     ALTER TABLE prize_items ADD COLUMN IF NOT EXISTS quantity INT;
     ALTER TABLE prize_items ADD COLUMN IF NOT EXISTS quantity_remaining INT;
+    ALTER TABLE prize_items ADD COLUMN IF NOT EXISTS winning_number TEXT;
+    ALTER TABLE prize_games ADD COLUMN IF NOT EXISTS winning_number TEXT;
+    ALTER TABLE prize_games ADD COLUMN IF NOT EXISTS drawn_at TIMESTAMPTZ;
+    ALTER TABLE prize_games ADD COLUMN IF NOT EXISTS winning_prize_id UUID;
+    ALTER TABLE prize_plays ADD COLUMN IF NOT EXISTS ticket_number TEXT;
+    ALTER TABLE prize_plays ADD COLUMN IF NOT EXISTS lottery_result TEXT;
+    CREATE UNIQUE INDEX IF NOT EXISTS ux_prize_plays_game_ticket
+      ON prize_plays (game_id, ticket_number)
+      WHERE ticket_number IS NOT NULL;
   `)
 
   const seed = await pool.query(`SELECT COUNT(*)::int AS n FROM nailoption WHERE shop_id = $1`, [defaultShopId])

@@ -369,11 +369,14 @@ router.get('/bookings', async (req, res) => {
           u.avatar_url AS user_avatar,
           COALESCE(sup.total_points, 0) AS total_points,
           st.id        AS staff_id,
-          st.name      AS staff_name
+          st.name      AS staff_name,
+          bps.slip_filename,
+          bps.status   AS slip_status
         FROM bookings b
         JOIN users u ON u.id = b.user_id
         LEFT JOIN shop_user_points sup ON sup.user_id = u.id AND sup.shop_id = b.shop_id
         LEFT JOIN staff st ON st.id = b.staff_id
+        LEFT JOIN booking_payment_slips bps ON bps.booking_id = b.id
         ${where}
         ORDER BY b.booking_date ASC, b.start_hour ASC
       `,
@@ -404,6 +407,8 @@ router.get('/bookings', async (req, res) => {
 
     const payload = result.rows.map((item) => ({
       ...item,
+      slip_filename: item.status === 'awaiting_payment' ? item.slip_filename || null : null,
+      slip_status: item.status === 'awaiting_payment' ? item.slip_status || null : null,
       nail_options: optionsByBookingId[item.id] || [],
     }))
 

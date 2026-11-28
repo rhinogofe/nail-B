@@ -16,19 +16,23 @@ function normalizePrizeGameInput(body = {}) {
   if (Number.isNaN(endsAt.getTime()) || endsAt.getTime() <= Date.now()) {
     throw httpError('กำหนดเวลาสิ้นสุดที่ยังไม่ถึง', 400)
   }
-  const limited = kind === 'egg' || kind === 'lottery'
-  const minPrizes = limited ? 1 : 2
+  const limited = kind === 'egg'
+  const isLottery = kind === 'lottery'
+  const minPrizes = kind === 'wheel' ? 2 : 1
   if (rawPrizes.length < minPrizes || rawPrizes.length > 8) {
-    throw httpError(limited ? 'ใส่รางวัล 1 ถึง 8 รายการ' : 'ใส่รางวัล 2 ถึง 8 รายการ', 400)
+    throw httpError(kind === 'wheel' ? 'ใส่รางวัล 2 ถึง 8 รายการ' : 'ใส่รางวัล 1 ถึง 8 รายการ', 400)
   }
   const prizes = rawPrizes.map((item, index) => {
-    const name = String(item?.name || '').trim()
+    const name = String(item?.name || '').trim() || (isLottery ? `รางวัลที่ ${index + 1}` : '')
     const weight = Math.round(Number(item?.weight))
     const pointsReward = Math.round(Number(item?.points_reward || 0))
     const quantity = limited ? Math.round(Number(item?.quantity)) : null
     if (!name || name.length > 40) throw httpError('ชื่อรางวัลต้องไม่เกิน 40 ตัวอักษร', 400)
-    if (!Number.isInteger(weight) || weight < 1 || weight > 100) {
+    if (!isLottery && (!Number.isInteger(weight) || weight < 1 || weight > 100)) {
       throw httpError('โอกาสออกต้องเป็นจำนวนเต็ม 1 ถึง 100', 400)
+    }
+    if (isLottery && (!Number.isInteger(pointsReward) || pointsReward < 1)) {
+      throw httpError('ใส่แต้มรางวัลอย่างน้อย 1 ก่อนเปิดขาย', 400)
     }
     if (!Number.isInteger(pointsReward) || pointsReward < 0) {
       throw httpError('แต้มรางวัลต้องไม่ติดลบ', 400)
@@ -36,11 +40,17 @@ function normalizePrizeGameInput(body = {}) {
     if (limited && (!Number.isInteger(quantity) || quantity < 1)) {
       throw httpError('จำนวนรางวัลต้องเป็นจำนวนเต็มตั้งแต่ 1', 400)
     }
-    return { name, weight, points_reward: pointsReward, quantity, sort_order: index }
+    return {
+      name,
+      weight: isLottery ? 1 : weight,
+      points_reward: pointsReward,
+      quantity: isLottery ? 1 : quantity,
+      sort_order: index,
+    }
   })
   const chanceTotal = prizes.reduce((sum, item) => sum + item.weight, 0)
   if (limited && chanceTotal > 100) throw httpError('โอกาสออกรวมกันต้องไม่เกิน 100%', 400)
-  if (!limited && chanceTotal !== 100) throw httpError('โอกาสออกรวมกันต้องได้ 100%', 400)
+  if (!limited && !isLottery && chanceTotal !== 100) throw httpError('โอกาสออกรวมกันต้องได้ 100%', 400)
   return { kind, playCost, endsAt, prizes }
 }
 
@@ -62,6 +72,23 @@ function pickLimitedPrize(prizes, random = Math.random) {
   return { soldOut: false, prize: null }
 }
 
+function normalizeDrawNumber(raw) {
+  const text = String(raw ?? '').trim()
+  if (!/^\d{6}$/.test(text)) throw httpError('เลขรางวัลต้องเป็นตัวเลข 6 หลัก', 400)
+  return text
+}
+
+function pickCustomerTicket(numbers, random = Math.random) {
+  const list = [...new Set((numbers || []).map((item) => String(item || '').trim()).filter((item) => /^\d{6}$/.test(item)))]
+  if (!list.length) return null
+  const index = Math.min(list.length - 1, Math.floor(random() * list.length))
+  return list[index]
+}
+
+function randomTicketNumber(random = Math.random) {
+  return String(Math.floor(random() * 1000000)).padStart(6, '0')
+}
+
 function pickWeightedPrize(prizes, random = Math.random) {
   const list = prizes || []
   const total = list.reduce((sum, item) => sum + Number(item.weight || 0), 0)
@@ -74,10 +101,166 @@ function pickWeightedPrize(prizes, random = Math.random) {
   return list[list.length - 1]
 }
 
+async function issueLotteryTicket(client, { shopId, userId, game, random = Math.random }) {
+  const { lockShopPoints, deductShopPoints } = require('./shopPoints')
+  const balance = await lockShopPoints(client, shopId, userId)
+  const cost = Number(game.play_cost)
+  if (balance < cost) throw httpError('แต้มไม่พอสำหรับเล่น', 400)
+  const spent = await deductShopPoints(client, shopId, userId, cost)
+  if (spent == null) throw httpError('แต้มไม่พอสำหรับเล่น', 400)
+  let ticket = ''
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    const next = randomTicketNumber(random)
+    const exists = await client.query(
+      `
+        SELECT 1 FROM prize_plays WHERE game_id = $1 AND ticket_number = $2
+        UNION ALL
+        SELECT 1 FROM prize_items WHERE game_id = $1 AND winning_number = $2
+        LIMIT 1
+      `,
+      [game.id, next]
+    )
+    if (exists.rows[0]) continue
+    await client.query('SAVEPOINT ticket_try')
+    try {
+      await client.query(
+        `
+          INSERT INTO prize_plays (
+            shop_id, game_id, user_id, prize_item_id, prize_name, points_spent, points_won, ticket_number
+          )
+          VALUES ($1, $2, $3, NULL, $4, $5, 0, $4)
+        `,
+        [shopId, game.id, userId, next, cost]
+      )
+      ticket = next
+      break
+    } catch (err) {
+      await client.query('ROLLBACK TO SAVEPOINT ticket_try')
+      if (err.code !== '23505') throw err
+    }
+  }
+  if (!ticket) throw httpError('ออกเลขไม่สำเร็จ ลองอีกครั้ง', 400)
+  await client.query(
+    `INSERT INTO point_logs (user_id, shop_id, points) VALUES ($1, $2, $3)`,
+    [userId, shopId, -cost]
+  )
+  return {
+    ticket_number: ticket,
+    prize: null,
+    points_spent: cost,
+    points_won: 0,
+    points_balance: spent,
+    prizes: [],
+  }
+}
+
+async function drawLottery(client, { shopId, gameId, prizeId, number, random = Math.random }) {
+  const locked = await client.query(
+    `
+      SELECT id, kind, status, drawn_at
+      FROM prize_games
+      WHERE id = $1 AND shop_id = $2
+      FOR UPDATE
+    `,
+    [gameId, shopId]
+  )
+  const game = locked.rows[0]
+  if (!game || game.kind !== 'lottery') throw httpError('เกมนี้ไม่ใช่ลอตเตอรี่', 400)
+  if (game.status !== 'active') throw httpError('เกมนี้จบแล้ว', 400)
+  if (game.drawn_at) throw httpError('ออกรางวัลไปแล้ว', 400)
+  const prizes = await client.query(
+    `
+      SELECT id, name, points_reward, winning_number
+      FROM prize_items
+      WHERE game_id = $1
+      ORDER BY sort_order ASC, name ASC
+    `,
+    [game.id]
+  )
+  const prize = prizes.rows.find((item) => String(item.id) === String(prizeId || ''))
+  if (!prize) throw httpError('เลือกรางวัลที่จะออก', 400)
+  if (prize.winning_number) throw httpError('รางวัลนี้ออกเลขแล้ว', 400)
+  const used = new Set(prizes.rows.map((item) => item.winning_number).filter(Boolean))
+  let winning = number == null || number === '' ? '' : normalizeDrawNumber(number)
+  if (winning && used.has(winning)) throw httpError('เลขนี้ใช้กับรางวัลอื่นแล้ว', 400)
+  if (!winning) {
+    const tickets = await client.query(
+      `
+        SELECT ticket_number
+        FROM prize_plays
+        WHERE game_id = $1 AND ticket_number IS NOT NULL AND lottery_result IS DISTINCT FROM 'won'
+      `,
+      [game.id]
+    )
+    const available = tickets.rows.map((row) => row.ticket_number).filter((item) => !used.has(item))
+    winning = pickCustomerTicket(available, random)
+    if (!winning) throw httpError('ยังไม่มีเลขจากลูกค้า', 400)
+  }
+  const alreadyWon = await client.query(
+    `
+      SELECT 1
+      FROM prize_plays
+      WHERE game_id = $1 AND ticket_number = $2 AND lottery_result = 'won'
+      LIMIT 1
+    `,
+    [game.id, winning]
+  )
+  if (alreadyWon.rows[0]) throw httpError('เลขนี้ถูกรางวัลไปแล้ว', 400)
+  await client.query(
+    `UPDATE prize_items SET winning_number = $1 WHERE id = $2`,
+    [winning, prize.id]
+  )
+  const winners = await client.query(
+    `
+      UPDATE prize_plays
+      SET lottery_result = 'won', prize_item_id = $1, prize_name = $2, points_won = $3
+      WHERE game_id = $4 AND ticket_number = $5 AND lottery_result IS DISTINCT FROM 'won'
+      RETURNING user_id, points_won
+    `,
+    [prize.id, prize.name, Number(prize.points_reward) || 0, game.id, winning]
+  )
+  const stillOpen = prizes.rows.some((item) => item.id !== prize.id && !item.winning_number)
+  if (!stillOpen) {
+    await client.query(
+      `
+        UPDATE prize_games
+        SET winning_number = $1, drawn_at = NOW(), winning_prize_id = $2
+        WHERE id = $3
+      `,
+      [winning, prize.id, game.id]
+    )
+    await client.query(
+      `
+        UPDATE prize_plays
+        SET lottery_result = 'lost'
+        WHERE game_id = $1 AND ticket_number IS NOT NULL AND lottery_result IS NULL
+      `,
+      [game.id]
+    )
+  }
+  const { addShopPoints } = require('./shopPoints')
+  for (const row of winners.rows) {
+    const won = Number(row.points_won) || 0
+    if (won > 0) {
+      await addShopPoints(client, shopId, row.user_id, won)
+      await client.query(
+        `INSERT INTO point_logs (user_id, shop_id, points) VALUES ($1, $2, $3)`,
+        [row.user_id, shopId, won]
+      )
+    }
+  }
+  return {
+    winning_number: winning,
+    prize: { id: prize.id, name: prize.name, points_reward: Number(prize.points_reward) || 0 },
+    winner_count: winners.rows.length,
+    drawn: !stillOpen,
+  }
+}
+
 async function playPrizeDraw(client, { shopId, userId, game, prizes, random }) {
   const locked = await client.query(
     `
-      SELECT id, kind, status, ends_at, play_cost
+      SELECT id, kind, status, ends_at, play_cost, drawn_at
       FROM prize_games
       WHERE id = $1 AND shop_id = $2
       FOR UPDATE
@@ -89,7 +272,11 @@ async function playPrizeDraw(client, { shopId, userId, game, prizes, random }) {
     throw httpError('เกมนี้จบแล้ว', 400)
   }
   const kind = current.kind || game?.kind || 'wheel'
-  const limited = kind === 'egg' || kind === 'lottery'
+  if (kind === 'lottery') {
+    if (current.drawn_at) throw httpError('ออกรางวัลแล้ว', 400)
+    return issueLotteryTicket(client, { shopId, userId, game: current, random })
+  }
+  const limited = kind === 'egg'
   let awarded = null
   if (limited) {
     const stock = await client.query(
@@ -170,5 +357,8 @@ module.exports = {
   normalizePrizeGameInput,
   pickWeightedPrize,
   pickLimitedPrize,
+  normalizeDrawNumber,
+  pickCustomerTicket,
   playPrizeDraw,
+  drawLottery,
 }

@@ -33,7 +33,7 @@ async function loadActiveGame(pool, shopId) {
   await expireGame(pool, shopId)
   const gameRes = await pool.query(
     `
-      SELECT id, kind, play_cost, ends_at, status
+      SELECT id, kind, play_cost, ends_at, status, drawn_at, winning_number
       FROM prize_games
       WHERE shop_id = $1 AND status = 'active'
       LIMIT 1
@@ -44,7 +44,7 @@ async function loadActiveGame(pool, shopId) {
   if (!game) return { game: null, prizes: [] }
   const prizes = await pool.query(
     `
-      SELECT id, name, weight, points_reward, quantity, quantity_remaining, sort_order
+      SELECT id, name, weight, points_reward, quantity, quantity_remaining, sort_order, winning_number
       FROM prize_items
       WHERE game_id = $1
       ORDER BY sort_order ASC, name ASC
@@ -60,19 +60,39 @@ router.get('/current', async (req, res) => {
     await assertPrizeDrawOn(pool, req.shop.id)
     const current = await loadActiveGame(pool, req.shop.id)
     const points = await getShopPoints(pool, req.shop.id, req.user.id)
-    const history = await pool.query(
-      `
-        SELECT prize_name, points_spent, points_won, created_at
-        FROM prize_plays
-        WHERE shop_id = $1 AND user_id = $2
-        ORDER BY created_at DESC
-        LIMIT 8
-      `,
-      [req.shop.id, req.user.id]
-    )
+    const history = current.game?.kind === 'lottery'
+      ? await pool.query(
+        `
+          SELECT prize_name, points_spent, points_won, created_at, ticket_number, lottery_result, game_id
+          FROM prize_plays
+          WHERE shop_id = $1 AND user_id = $2 AND game_id = $3
+          ORDER BY created_at DESC
+        `,
+        [req.shop.id, req.user.id, current.game.id]
+      )
+      : await pool.query(
+        `
+          SELECT prize_name, points_spent, points_won, created_at, ticket_number, lottery_result, game_id
+          FROM prize_plays
+          WHERE shop_id = $1 AND user_id = $2
+          ORDER BY created_at DESC
+          LIMIT 8
+        `,
+        [req.shop.id, req.user.id]
+      )
+    const game = current.game
+      ? {
+        ...current.game,
+        winning_number: current.game.drawn_at ? current.game.winning_number : null,
+      }
+      : null
+    const revealed = Boolean(current.game?.drawn_at)
     res.json({
-      game: current.game,
-      prizes: current.prizes,
+      game,
+      prizes: (current.prizes || []).map((item) => ({
+        ...item,
+        winning_number: revealed ? item.winning_number : null,
+      })),
       points,
       history: history.rows,
     })

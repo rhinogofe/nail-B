@@ -1,7 +1,7 @@
 const router = require('express').Router()
-const { getPool } = require('../db/pool')
+const { getPool, withTransaction } = require('../db/pool')
 const { isShopFeatureOn } = require('../utils/shopFeatureFlags')
-const { normalizePrizeGameInput } = require('../utils/prizeDraw')
+const { normalizePrizeGameInput, drawLottery } = require('../utils/prizeDraw')
 
 async function assertPrizeDrawOn(pool, shopId) {
   const on = await isShopFeatureOn(pool, shopId, 'feat_prize_draw')
@@ -30,7 +30,7 @@ router.get('/current', async (req, res) => {
     await expireGame(pool, req.shop.id)
     const gameRes = await pool.query(
       `
-        SELECT id, kind, play_cost, ends_at, status, created_at
+        SELECT id, kind, play_cost, ends_at, status, created_at, drawn_at, winning_number, winning_prize_id
         FROM prize_games
         WHERE shop_id = $1
         ORDER BY created_at DESC
@@ -44,7 +44,7 @@ router.get('/current', async (req, res) => {
     if (game) {
       const prizeRes = await pool.query(
         `
-          SELECT id, name, weight, points_reward, quantity, quantity_remaining, sort_order
+          SELECT id, name, weight, points_reward, quantity, quantity_remaining, sort_order, winning_number
           FROM prize_items
           WHERE game_id = $1
           ORDER BY sort_order ASC
@@ -54,14 +54,14 @@ router.get('/current', async (req, res) => {
       prizes = prizeRes.rows
       const playRes = await pool.query(
         `
-          SELECT p.prize_name, p.points_spent, p.points_won, p.created_at, u.name AS user_name
+          SELECT p.prize_name, p.points_spent, p.points_won, p.created_at, p.ticket_number, p.lottery_result, u.name AS user_name
           FROM prize_plays p
           JOIN users u ON u.id = p.user_id
           WHERE p.game_id = $1
           ORDER BY p.created_at DESC
-          LIMIT 20
+          LIMIT $2
         `,
-        [game.id]
+        [game.id, game.kind === 'lottery' ? 300 : 20]
       )
       plays = playRes.rows
     }
@@ -123,6 +123,23 @@ router.post('/games', async (req, res) => {
     res.status(500).json({ error: err.message })
   } finally {
     client.release()
+  }
+})
+
+router.post('/games/:id/draw', async (req, res) => {
+  try {
+    const pool = getPool()
+    await assertPrizeDrawOn(pool, req.shop.id)
+    const result = await withTransaction((client) => drawLottery(client, {
+      shopId: req.shop.id,
+      gameId: req.params.id,
+      prizeId: req.body?.prize_id,
+      number: req.body?.number,
+    }))
+    res.json({ success: true, ...result })
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message })
+    res.status(500).json({ error: err.message })
   }
 })
 

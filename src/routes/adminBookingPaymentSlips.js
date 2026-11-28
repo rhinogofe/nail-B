@@ -144,7 +144,7 @@ router.get('/files/:filename', async (req, res) => {
 
     const ext = filename.split('.').pop()?.toLowerCase()
     const mime = Object.entries(MIME_EXT).find(([, v]) => v === ext)?.[0] || 'image/jpeg'
-    res.set('Cache-Control', 'private, max-age=3600')
+    res.set('Cache-Control', 'private, no-store')
     res.type(mime)
     res.send(buffer)
   } catch (err) {
