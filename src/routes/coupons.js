@@ -4,6 +4,11 @@ const auth = require('../middleware/authMiddleware')
 const resolveShop = require('../middleware/resolveShop')
 const { getPool, withTransaction } = require('../db/pool')
 const { getCouponSettings } = require('../utils/couponSettings')
+const {
+  claimLegacyRewards,
+  lockShopPoints,
+  deductShopPoints,
+} = require('../utils/shopPoints')
 
 router.use(resolveShop)
 
@@ -47,14 +52,15 @@ router.get('/settings', async (req, res) => {
 router.get('/my', auth, async (req, res) => {
   try {
     const pool = getPool()
+    await withTransaction((client) => claimLegacyRewards(client, req.user.id, req.shop.id))
     const result = await pool.query(
       `
         SELECT id, coupon_code, discount_percent, required_points, is_used, used_at, created_at
         FROM coupons
-        WHERE user_id = $1
+        WHERE user_id = $1 AND shop_id = $2
         ORDER BY created_at DESC
       `,
-      [req.user.id]
+      [req.user.id, req.shop.id]
     )
     res.json(result.rows)
   } catch (err) {
@@ -68,38 +74,29 @@ router.post('/redeem', auth, async (req, res) => {
     const { discountPercent, requiredPoints } = await getCouponSettings(pool, req.shop.id)
 
     const coupon = await withTransaction(async (client) => {
-      const foundUser = await client.query(
-        `SELECT id, total_points FROM users WHERE id = $1 FOR UPDATE`,
-        [req.user.id]
-      )
-
-      const user = foundUser.rows[0]
-      if (!user) {
-        const err = new Error('ไม่พบผู้ใช้')
-        err.status = 404
-        throw err
-      }
-
-      if (Number(user.total_points) < requiredPoints) {
+      await claimLegacyRewards(client, req.user.id, req.shop.id)
+      const balance = await lockShopPoints(client, req.shop.id, req.user.id)
+      if (balance < requiredPoints) {
         const err = new Error(`แต้มไม่พอสำหรับแลกคูปอง (ต้องใช้ ${requiredPoints} แต้ม)`)
         err.status = 400
         throw err
       }
 
       const code = await generateUniqueCode(client)
-
-      await client.query(
-        `UPDATE users SET total_points = total_points - $1 WHERE id = $2`,
-        [requiredPoints, req.user.id]
-      )
+      const deducted = await deductShopPoints(client, req.shop.id, req.user.id, requiredPoints)
+      if (deducted == null) {
+        const err = new Error(`แต้มไม่พอสำหรับแลกคูปอง (ต้องใช้ ${requiredPoints} แต้ม)`)
+        err.status = 400
+        throw err
+      }
 
       const created = await client.query(
         `
-          INSERT INTO coupons (user_id, coupon_code, discount_percent, required_points)
-          VALUES ($1, $2, $3, $4)
+          INSERT INTO coupons (user_id, shop_id, coupon_code, discount_percent, required_points)
+          VALUES ($1, $2, $3, $4, $5)
           RETURNING id, coupon_code, discount_percent, required_points, created_at
         `,
-        [req.user.id, code, discountPercent, requiredPoints]
+        [req.user.id, req.shop.id, code, discountPercent, requiredPoints]
       )
 
       return created.rows[0]

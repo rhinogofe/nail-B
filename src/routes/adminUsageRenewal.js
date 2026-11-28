@@ -9,6 +9,7 @@ const {
   buildTierLabel,
   tierOptionId,
   parseTier,
+  isTierEnabled,
   tierIncludesLine,
   extendShopUsageByMonths,
   parsePrices,
@@ -103,6 +104,12 @@ router.patch('/settings', async (req, res) => {
     if (Object.prototype.hasOwnProperty.call(body, 'price_per_month_with_line')) {
       partial.price_per_month_with_line = body.price_per_month_with_line
     }
+    if (Object.prototype.hasOwnProperty.call(body, 'tier_no_line_enabled')) {
+      partial.tier_no_line_enabled = body.tier_no_line_enabled
+    }
+    if (Object.prototype.hasOwnProperty.call(body, 'tier_with_line_enabled')) {
+      partial.tier_with_line_enabled = body.tier_with_line_enabled
+    }
     if (Object.prototype.hasOwnProperty.call(body, 'banner_days_before')) {
       partial.banner_days_before = body.banner_days_before
     }
@@ -180,6 +187,9 @@ router.post('/submissions', async (req, res) => {
       months = Math.floor(Number(req.body?.months))
       if (!Number.isInteger(months) || months < 1 || months > 12) {
         return res.status(400).json({ error: 'เลือกจำนวนเดือน 1–12' })
+      }
+      if (!isTierEnabled(settings, tier)) {
+        return res.status(400).json({ error: 'แพ็กนี้ปิดอยู่' })
       }
       amount = priceForTierMonths(settings, tier, months)
       includesLinePush = tierIncludesLine(tier)
@@ -285,6 +295,9 @@ router.patch('/submissions/:id', async (req, res) => {
 
     if (tier) {
       const tierMonths = months ?? row.months
+      if (!isTierEnabled(settings, tier)) {
+        return res.status(400).json({ error: 'แพ็กนี้ปิดอยู่' })
+      }
       nextMonths = tierMonths
       nextAmount = priceForTierMonths(settings, tier, tierMonths)
       if (!nextAmount) {

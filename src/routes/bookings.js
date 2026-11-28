@@ -1,7 +1,7 @@
 const router = require('express').Router()
 const auth   = require('../middleware/authMiddleware')
 const resolveShop = require('../middleware/resolveShop')
-const { getPool } = require('../db/pool')
+const { getPool, withTransaction } = require('../db/pool')
 const { getAdvanceSettings, validateBookingDateRange } = require('../utils/bookingWindow')
 const {
   syncBookingOptions,
@@ -10,7 +10,7 @@ const {
 } = require('../utils/bookingOptions')
 const { finalizeBookingSlotWithServices } = require('../utils/bookingServiceDuration')
 const { notifyShopNewBooking } = require('../utils/bookingLineNotify')
-const { notifyAdminNewBookingChat, notifyBookingCancelledChat, notifyAdminPaymentSlipChat } = require('../utils/bookingChatNotify')
+const { notifyAdminNewBookingChat, notifyBookingCancelledChat, notifyAdminPaymentSlipChat, notifyBookingPaidChat } = require('../utils/bookingChatNotify')
 const { emitBookingChanged, attachShopEventStream } = require('../utils/bookingEvents')
 const { getShopHours, validateBookingSlot, getDayHoursForDate, getDayHoursBetween } = require('../utils/bookingHours')
 const { getDayClosureStatus } = require('../utils/bookingDayClosures')
@@ -35,6 +35,8 @@ const {
   readBookingPaymentSlip,
   MIME_EXT: SLIP_MIME_EXT,
 } = require('../utils/bookingPaymentSlips')
+const { resolveBookingPaymentAmount } = require('../utils/depositSettings')
+const { payBookingWithMembership } = require('../utils/membership')
 
 function mapCustomerSlipRow(row) {
   if (!row) return null
@@ -723,6 +725,52 @@ router.get('/:id/payment-info', auth, async (req, res) => {
       is_expired: booking.status === 'cancelled' && expired,
     })
   } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+router.post('/:id/pay-with-membership', auth, async (req, res) => {
+  try {
+    const pool = getPool()
+    const shopId = req.shop.id
+    const enabled = await isShopFeatureOn(pool, shopId, 'feat_membership')
+    if (!enabled) return res.status(403).json({ error: 'สาขานี้ยังไม่เปิดเมมเบอร์' })
+
+    const membershipId = req.body?.membership_id
+    if (!membershipId) return res.status(400).json({ error: 'กรุณาเลือกเมมเบอร์' })
+
+    await expireUnpaidBookings(pool, shopId)
+    const gate = await assertCustomerAwaitingPaymentBooking(pool, req.params.id, shopId, req.user.id)
+    if (gate.error) return res.status(gate.status).json({ error: gate.error })
+
+    const payment = await resolveBookingPaymentAmount(pool, shopId, req.params.id)
+    const result = await withTransaction((client) => payBookingWithMembership(client, {
+      shopId,
+      userId: req.user.id,
+      bookingId: req.params.id,
+      membershipId,
+      paymentAmount: payment.paymentAmount,
+    }))
+
+    const booking = await pool.query(
+      `SELECT id, booking_date FROM bookings WHERE id = $1 AND shop_id = $2`,
+      [req.params.id, shopId]
+    )
+    res.json({
+      success: true,
+      message: result.paid_via === 'membership_visits'
+        ? 'ใช้จำนวนครั้งแล้ว ยืนยันการจองเรียบร้อย'
+        : 'หักเครดิตแล้ว ยืนยันการชำระเรียบร้อย',
+      paid_via: result.paid_via,
+    })
+    emitBookingChanged(shopId, {
+      type: 'payment_confirmed',
+      booking_id: req.params.id,
+      booking_date: booking.rows[0]?.booking_date,
+    })
+    notifyBookingPaidChat(pool, shopId, req.params.id).catch(() => null)
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message })
     res.status(500).json({ error: err.message })
   }
 })

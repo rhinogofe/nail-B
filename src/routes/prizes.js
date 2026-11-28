@@ -1,0 +1,105 @@
+const router = require('express').Router()
+const auth = require('../middleware/authMiddleware')
+const resolveShop = require('../middleware/resolveShop')
+const { getPool, withTransaction } = require('../db/pool')
+const { isShopFeatureOn } = require('../utils/shopFeatureFlags')
+const { getShopPoints } = require('../utils/shopPoints')
+const { playPrizeDraw } = require('../utils/prizeDraw')
+
+router.use(resolveShop)
+router.use(auth)
+
+async function assertPrizeDrawOn(pool, shopId) {
+  const on = await isShopFeatureOn(pool, shopId, 'feat_prize_draw')
+  if (!on) {
+    const err = new Error('สาขานี้ยังไม่เปิดสุ่มรางวัล')
+    err.status = 403
+    throw err
+  }
+}
+
+async function expireGame(pool, shopId) {
+  await pool.query(
+    `
+      UPDATE prize_games
+      SET status = 'ended'
+      WHERE shop_id = $1 AND status = 'active' AND ends_at <= NOW()
+    `,
+    [shopId]
+  )
+}
+
+async function loadActiveGame(pool, shopId) {
+  await expireGame(pool, shopId)
+  const gameRes = await pool.query(
+    `
+      SELECT id, kind, play_cost, ends_at, status
+      FROM prize_games
+      WHERE shop_id = $1 AND status = 'active'
+      LIMIT 1
+    `,
+    [shopId]
+  )
+  const game = gameRes.rows[0] || null
+  if (!game) return { game: null, prizes: [] }
+  const prizes = await pool.query(
+    `
+      SELECT id, name, weight, points_reward, quantity, quantity_remaining, sort_order
+      FROM prize_items
+      WHERE game_id = $1
+      ORDER BY sort_order ASC, name ASC
+    `,
+    [game.id]
+  )
+  return { game, prizes: prizes.rows }
+}
+
+router.get('/current', async (req, res) => {
+  try {
+    const pool = getPool()
+    await assertPrizeDrawOn(pool, req.shop.id)
+    const current = await loadActiveGame(pool, req.shop.id)
+    const points = await getShopPoints(pool, req.shop.id, req.user.id)
+    const history = await pool.query(
+      `
+        SELECT prize_name, points_spent, points_won, created_at
+        FROM prize_plays
+        WHERE shop_id = $1 AND user_id = $2
+        ORDER BY created_at DESC
+        LIMIT 8
+      `,
+      [req.shop.id, req.user.id]
+    )
+    res.json({
+      game: current.game,
+      prizes: current.prizes,
+      points,
+      history: history.rows,
+    })
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message })
+    res.status(500).json({ error: err.message })
+  }
+})
+
+router.post('/play', async (req, res) => {
+  try {
+    const pool = getPool()
+    const shopId = req.shop.id
+    await assertPrizeDrawOn(pool, shopId)
+    const current = await loadActiveGame(pool, shopId)
+    if (!current.game) return res.status(400).json({ error: 'สาขานี้ยังไม่เปิดเกม' })
+    const result = await withTransaction((client) => playPrizeDraw(client, {
+      shopId,
+      userId: req.user.id,
+      game: current.game,
+      prizes: current.prizes,
+    }))
+    res.json({ success: true, ...result })
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message })
+    res.status(500).json({ error: err.message })
+  }
+})
+
+module.exports = router

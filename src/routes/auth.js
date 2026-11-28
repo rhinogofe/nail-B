@@ -3,6 +3,7 @@ const passport = require('passport')
 const { signToken } = require('../config/passport')
 const auth     = require('../middleware/authMiddleware')
 const { getPool } = require('../db/pool')
+const { claimLegacyRewardsForRequest, findShopFromRequest, getShopPoints } = require('../utils/shopPoints')
 const { getAdminShopInfo } = require('../utils/shopAdmins')
 const { createShopRecord } = require('../utils/createShopRecord')
 const { listShopPresets, getShopPreset } = require('../utils/shopPresets')
@@ -337,6 +338,8 @@ router.get('/me', auth, async (req, res) => {
 
     if (!result.rows[0]) return res.status(404).json({ error: 'ไม่พบผู้ใช้' })
     const user = result.rows[0]
+    const claimed = await claimLegacyRewardsForRequest(req, user.id)
+    user.total_points = claimed.totalPoints
     const token = signToken(user)
     if (user.is_admin) {
       const adminInfo = await getAdminShopInfo(pool, user.id)
@@ -432,6 +435,9 @@ router.patch('/profile', auth, async (req, res) => {
     )
 
     const user = result.rows[0]
+    const shop = await findShopFromRequest(pool, req)
+    if (shop) user.total_points = await getShopPoints(pool, shop.id, user.id)
+    else user.total_points = 0
     const stats = await pool.query(
       `
         SELECT

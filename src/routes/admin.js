@@ -32,6 +32,10 @@ const {
 const { listDayClosuresForMonth, setDayClosure, getDayClosureStatus } = require('../utils/bookingDayClosures')
 const { isShopFeatureOn } = require('../utils/shopFeatureFlags')
 const {
+  refundMembershipHold,
+  deductMembershipCreditsOnComplete,
+} = require('../utils/membership')
+const {
   getBookingSlotHours,
   bookingEndHour,
   normalizeBookingSlotHours,
@@ -47,6 +51,7 @@ const {
   isAllowedKind,
 } = require('../utils/shopUiImages')
 const { getCouponSettings, setCouponSettings, awardCompletionPoints } = require('../utils/couponSettings')
+const { overlayShopPoints, setShopPoints } = require('../utils/shopPoints')
 const { getLinePushSettings, setLinePushSettings, enrichShopsWithLinePush, DEFAULT_TEMPLATE: LINE_NOTIFY_DEFAULT_TEMPLATE } = require('../utils/linePushSettings')
 const { isCentralLineBotEnabled } = require('../utils/lineBotMode')
 const { notifyShopNewBooking } = require('../utils/bookingLineNotify')
@@ -269,6 +274,7 @@ async function fetchAdminBookingWithOptions(client, shopId, bookingId) {
         b.end_hour,
         b.end_minute,
         b.status,
+        b.paid_via,
         b.created_at,
         b.completed_at,
         b.total,
@@ -351,6 +357,7 @@ router.get('/bookings', async (req, res) => {
           b.end_hour,
           b.end_minute,
           b.status,
+          b.paid_via,
           b.created_at,
           b.completed_at,
           b.total,
@@ -360,11 +367,12 @@ router.get('/bookings', async (req, res) => {
           CASE WHEN u.provider = 'phone' THEN u.provider_id ELSE NULL END AS user_phone,
           NULLIF(BTRIM(u.gmail), '') AS user_gmail,
           u.avatar_url AS user_avatar,
-          u.total_points,
+          COALESCE(sup.total_points, 0) AS total_points,
           st.id        AS staff_id,
           st.name      AS staff_name
         FROM bookings b
         JOIN users u ON u.id = b.user_id
+        LEFT JOIN shop_user_points sup ON sup.user_id = u.id AND sup.shop_id = b.shop_id
         LEFT JOIN staff st ON st.id = b.staff_id
         ${where}
         ORDER BY b.booking_date ASC, b.start_hour ASC
@@ -922,19 +930,27 @@ router.patch('/bookings/:id/cancel-paid', async (req, res) => {
   try {
     const pool = getPool()
     const shopId = req.shop.id
-    const result = await pool.query(
-      `
-        UPDATE bookings
-        SET status = 'cancelled'
-        WHERE id = $1
-          AND shop_id = $2
-          AND status = 'pending'
-        RETURNING id, booking_date
-      `,
-      [req.params.id, shopId]
-    )
+    const result = await withTransaction(async (client) => {
+      const found = await client.query(
+        `
+          SELECT id, shop_id, booking_date, paid_via, membership_id, membership_deposit_credits
+          FROM bookings
+          WHERE id = $1 AND shop_id = $2 AND status = 'pending'
+          FOR UPDATE
+        `,
+        [req.params.id, shopId]
+      )
+      const row = found.rows[0]
+      if (!row) return null
+      await refundMembershipHold(client, row)
+      await client.query(
+        `UPDATE bookings SET status = 'cancelled' WHERE id = $1 AND shop_id = $2`,
+        [row.id, shopId]
+      )
+      return row
+    })
 
-    if (result.rowCount === 0) {
+    if (!result) {
       return res.status(404).json({ error: 'ไม่พบคิวที่ชำระแล้วให้ยกเลิก' })
     }
 
@@ -945,11 +961,10 @@ router.patch('/bookings/:id/cancel-paid', async (req, res) => {
       success: true,
       message: 'ยกเลิกคิวชำระแล้วแล้ว ช่วงเวลานี้ว่างให้จองใหม่ได้',
     })
-    const row = result.rows[0]
     emitBookingChanged(shopId, {
       type: 'cancelled',
-      booking_id: row.id,
-      booking_date: row.booking_date,
+      booking_id: result.id,
+      booking_date: result.booking_date,
     })
     notifyBookingCancelledChat(pool, shopId, req.params.id).catch(() => null)
   } catch (err) {
@@ -2256,14 +2271,15 @@ router.patch('/coupons/use', async (req, res) => {
         UPDATE coupons
         SET is_used = true, used_at = NOW()
         WHERE coupon_code = $1
+          AND shop_id = $2
           AND is_used = false
         RETURNING id, coupon_code, discount_percent, user_id
       `,
-      [couponCode]
+      [couponCode, req.shop.id]
     )
 
     if (!result.rows[0]) {
-      return res.status(404).json({ error: 'ไม่พบคูปอง หรือคูปองถูกใช้ไปแล้ว' })
+      return res.status(404).json({ error: 'ไม่พบคูปองของสาขานี้ หรือคูปองถูกใช้ไปแล้ว' })
     }
 
     res.json({ success: true, message: 'ใช้คูปองเรียบร้อยแล้ว', coupon: result.rows[0] })
@@ -2339,21 +2355,32 @@ router.patch('/bookings/:id/revert-payment', async (req, res) => {
   try {
     const pool = getPool()
     const shopId = req.shop.id
-    const result = await pool.query(
-      `
-        UPDATE bookings
-        SET
-          status = 'awaiting_payment',
-          created_at = NOW()
-        WHERE id = $1
-          AND shop_id = $2
-          AND status = 'pending'
-        RETURNING id, booking_date
-      `,
-      [req.params.id, shopId]
-    )
+    const result = await withTransaction(async (client) => {
+      const found = await client.query(
+        `
+          SELECT id, shop_id, booking_date, paid_via, membership_id, membership_deposit_credits
+          FROM bookings
+          WHERE id = $1 AND shop_id = $2 AND status = 'pending'
+          FOR UPDATE
+        `,
+        [req.params.id, shopId]
+      )
+      const row = found.rows[0]
+      if (!row) return null
+      await refundMembershipHold(client, row)
+      const updated = await client.query(
+        `
+          UPDATE bookings
+          SET status = 'awaiting_payment', created_at = NOW()
+          WHERE id = $1 AND shop_id = $2
+          RETURNING id, booking_date
+        `,
+        [row.id, shopId]
+      )
+      return updated.rows[0]
+    })
 
-    if (result.rowCount === 0) {
+    if (!result) {
       return res.status(404).json({ error: 'ไม่พบคิวที่ชำระแล้ว / รอให้บริการ' })
     }
 
@@ -2366,8 +2393,8 @@ router.patch('/bookings/:id/revert-payment', async (req, res) => {
     })
     emitBookingChanged(shopId, {
       type: 'payment_reverted',
-      booking_id: result.rows[0].id,
-      booking_date: result.rows[0].booking_date,
+      booking_id: result.id,
+      booking_date: result.booking_date,
     })
   } catch (err) {
     res.status(500).json({ error: err.message })
@@ -2397,6 +2424,7 @@ router.patch('/bookings/:id/complete', async (req, res) => {
     }
 
     let completedDate = null
+    let creditSettlement = null
     const awardedPoints = await withTransaction(async (client) => {
       const found = await client.query(
         `SELECT * FROM bookings WHERE id = $1 AND shop_id = $2 AND status = 'pending'`,
@@ -2415,13 +2443,31 @@ router.patch('/bookings/:id/complete', async (req, res) => {
         [row.id, shopId, total]
       )
 
+      if (row.paid_via === 'membership_credits') {
+        creditSettlement = await deductMembershipCreditsOnComplete(client, {
+          shopId,
+          userId: row.user_id,
+          membershipId: row.membership_id,
+          depositCredits: row.membership_deposit_credits,
+          total,
+        })
+      }
+
       return awardCompletionPoints(client, shopId, row.user_id, row.id, completionOverride)
     })
 
+    let creditNote = ''
+    if (creditSettlement?.deducted > 0 && creditSettlement.shortfall > 0) {
+      creditNote = ` · หักเครดิต ${creditSettlement.deducted} บาท ยังขาด ${creditSettlement.shortfall} บาท`
+    } else if (creditSettlement?.deducted > 0) {
+      creditNote = ` · หักเครดิต ${creditSettlement.deducted} บาท`
+    } else if (creditSettlement?.shortfall > 0) {
+      creditNote = ` · เครดิตไม่พอ ยังต้องชำระ ${creditSettlement.shortfall} บาท`
+    }
     const msg =
       awardedPoints > 0
-        ? `เสร็จแล้ว! ลูกค้าได้รับ +${awardedPoints} แต้ม`
-        : 'เสร็จแล้ว!'
+        ? `เสร็จแล้ว! ลูกค้าได้รับ +${awardedPoints} แต้ม${creditNote}`
+        : `เสร็จแล้ว!${creditNote}`
     res.json({ success: true, message: msg, completion_points: awardedPoints })
     emitBookingChanged(shopId, {
       type: 'completed',
@@ -2740,7 +2786,7 @@ router.get('/users', async (req, res) => {
       WITH user_stats AS (
       SELECT
           u.id, u.name, u.email, u.avatar_url, u.provider, u.provider_id, u.admin_note,
-          u.is_admin, u.total_points, u.created_at,
+          u.is_admin, COALESCE(sup.total_points, 0) AS total_points, u.created_at,
         COUNT(b.id)::int AS total_bookings,
           SUM(CASE WHEN b.status = 'done' THEN 1 ELSE 0 END)::int AS completed_bookings,
           SUM(CASE WHEN b.status = 'cancelled' THEN 1 ELSE 0 END)::int AS cancelled_bookings,
@@ -2760,8 +2806,9 @@ router.get('/users', async (req, res) => {
           ) AS admin_shop_slug
       FROM users u
         LEFT JOIN bookings b ON b.user_id = u.id AND b.shop_id = $1
+        LEFT JOIN shop_user_points sup ON sup.user_id = u.id AND sup.shop_id = $1
         ${whereClause}
-        GROUP BY u.id, u.name, u.email, u.avatar_url, u.provider, u.provider_id, u.admin_note, u.is_admin, u.total_points, u.created_at
+        GROUP BY u.id, u.name, u.email, u.avatar_url, u.provider, u.provider_id, u.admin_note, u.is_admin, sup.total_points, u.created_at
       )
     `
 
@@ -2806,8 +2853,11 @@ router.get('/users/:id/bookings', async (req, res) => {
     const pool = getPool()
     const shopId = req.shop.id
     const userRes = await pool.query(
-      `SELECT id, name, email, provider, provider_id, total_points, created_at FROM users WHERE id = $1`,
-      [req.params.id]
+      `SELECT u.id, u.name, u.email, u.provider, u.provider_id, COALESCE(sup.total_points, 0) AS total_points, u.created_at
+       FROM users u
+       LEFT JOIN shop_user_points sup ON sup.user_id = u.id AND sup.shop_id = $2
+       WHERE u.id = $1`,
+      [req.params.id, shopId]
     )
     if (!userRes.rows[0]) {
       return res.status(404).json({ error: 'ไม่พบผู้ใช้' })
@@ -2961,7 +3011,7 @@ router.post('/users/staff', async (req, res) => {
       return full.rows[0]
     })
 
-    const enriched = await attachAdminShopFields(pool, userRow)
+    const enriched = await overlayShopPoints(pool, req.shop.id, await attachAdminShopFields(pool, userRow))
     res.status(201).json({
       success: true,
       user: {
@@ -3028,13 +3078,13 @@ router.patch('/users/:id', async (req, res) => {
     fields.push(`email = $${params.length}`)
   }
 
+  let nextShopPoints = null
   if (has('total_points')) {
     const totalPoints = Number(req.body.total_points)
     if (!Number.isInteger(totalPoints) || totalPoints < 0) {
       return res.status(400).json({ error: 'แต้มต้องเป็นจำนวนเต็มที่ไม่ติดลบ' })
     }
-    params.push(totalPoints)
-    fields.push(`total_points = $${params.length}`)
+    nextShopPoints = totalPoints
   }
 
   if (has('admin_note')) {
@@ -3051,7 +3101,7 @@ router.patch('/users/:id', async (req, res) => {
     fields.push(`is_admin = $${params.length}`)
   }
 
-  if (!fields.length && !has('login_id') && !has('admin_shop_slug')) {
+  if (!fields.length && nextShopPoints == null && !has('login_id') && !has('admin_shop_slug')) {
     return res.status(400).json({ error: 'ไม่มีข้อมูลให้แก้ไข' })
   }
 
@@ -3122,17 +3172,22 @@ router.patch('/users/:id', async (req, res) => {
     }
 
     if (!fields.length) {
-      if (!has('admin_shop_slug')) {
+      if (!has('admin_shop_slug') && nextShopPoints == null) {
         return res.status(400).json({ error: 'ไม่มีข้อมูลให้แก้ไข' })
       }
-      const current = await pool.query(`SELECT is_admin FROM users WHERE id = $1`, [req.params.id])
-      if (!current.rows[0]?.is_admin) {
-        return res.status(400).json({ error: 'ผู้ใช้นี้ยังไม่ใช่แอดมิน' })
+      if (has('admin_shop_slug')) {
+        const current = await pool.query(`SELECT is_admin FROM users WHERE id = $1`, [req.params.id])
+        if (!current.rows[0]?.is_admin) {
+          return res.status(400).json({ error: 'ผู้ใช้นี้ยังไม่ใช่แอดมิน' })
+        }
+        await syncShopAdminAssignment(pool, req.params.id, {
+          isAdmin: true,
+          adminShopSlug: req.resolvedAdminShopSlug || req.body.admin_shop_slug || 'default',
+        })
       }
-      await syncShopAdminAssignment(pool, req.params.id, {
-        isAdmin: true,
-        adminShopSlug: req.resolvedAdminShopSlug || req.body.admin_shop_slug || 'default',
-      })
+      if (nextShopPoints != null) {
+        await setShopPoints(pool, req.shop.id, req.params.id, nextShopPoints)
+      }
       const shopId = req.shop.id
       const stats = await pool.query(
         `
@@ -3150,7 +3205,11 @@ router.patch('/users/:id', async (req, res) => {
          FROM users WHERE id = $1`,
         [req.params.id]
       )
-      const enriched = await attachAdminShopFields(pool, fullUser.rows[0])
+      const enriched = await overlayShopPoints(
+        pool,
+        shopId,
+        await attachAdminShopFields(pool, fullUser.rows[0])
+      )
       return res.json({
         success: true,
         user: {
@@ -3193,6 +3252,9 @@ router.patch('/users/:id', async (req, res) => {
 
     const user = result.rows[0]
     const shopId = req.shop.id
+    if (nextShopPoints != null) {
+      await setShopPoints(pool, shopId, user.id, nextShopPoints)
+    }
     const stats = await pool.query(
       `
         SELECT
@@ -3205,7 +3267,7 @@ router.patch('/users/:id', async (req, res) => {
       [user.id, shopId]
     )
 
-    const enriched = await attachAdminShopFields(pool, user)
+    const enriched = await overlayShopPoints(pool, shopId, await attachAdminShopFields(pool, user))
 
     res.json({
       success: true,
@@ -3253,6 +3315,7 @@ router.delete('/users/:id', async (req, res) => {
         [userId, shopId]
       )
       await client.query(`DELETE FROM bookings WHERE user_id = $1 AND shop_id = $2`, [userId, shopId])
+      await client.query(`DELETE FROM shop_user_points WHERE user_id = $1`, [userId])
       await client.query(`DELETE FROM coupons WHERE user_id = $1`, [userId])
       await client.query(`DELETE FROM users WHERE id = $1`, [userId])
     })
@@ -4407,6 +4470,8 @@ router.delete('/chat/messages/:messageId', async (req, res) => {
   }
 })
 
+router.use('/membership', require('./adminMembership'))
+router.use('/prizes', require('./adminPrizes'))
 router.use('/usage-renewal', require('./adminUsageRenewal'))
 router.use('/bookings/payment-slips', require('./adminBookingPaymentSlips'))
 router.use('/shop-features', require('./adminShopFeatures'))

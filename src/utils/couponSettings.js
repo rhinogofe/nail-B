@@ -1,4 +1,5 @@
 const { getShopSettings, setShopSettings } = require('./shopSettings')
+const { addShopPoints } = require('./shopPoints')
 
 const DEFAULT_DISCOUNT = 20
 const DEFAULT_REQUIRED_POINTS = 100
@@ -64,13 +65,10 @@ async function awardCompletionPoints(client, shopId, userId, bookingId, completi
   }
   if (points <= 0) return 0
   await client.query(
-    `INSERT INTO point_logs (user_id, booking_id, points) VALUES ($1, $2, $3)`,
-    [userId, bookingId, points]
+    `INSERT INTO point_logs (user_id, booking_id, shop_id, points) VALUES ($1, $2, $3, $4)`,
+    [userId, bookingId, shopId, points]
   )
-  await client.query(
-    `UPDATE users SET total_points = total_points + $1 WHERE id = $2`,
-    [points, userId]
-  )
+  await addShopPoints(client, shopId, userId, points)
   return points
 }
 

@@ -48,6 +48,17 @@ test('priceForTierMonths uses monthly rate from settings', () => {
   assert.equal(priceForTierMonths(settings, 'no_line', 3), 447)
 })
 
+test('disabled renewal tier has no price', () => {
+  const settings = {
+    price_per_month_no_line: 149,
+    price_per_month_with_line: 249,
+    tier_no_line_enabled: false,
+    tier_with_line_enabled: true,
+  }
+  assert.equal(priceForTierMonths(settings, 'no_line', 3), 0)
+  assert.equal(priceForTierMonths(settings, 'with_line', 2), 498)
+})
+
 test('normalizePromptPay strips non-digits', () => {
   assert.equal(normalizePromptPay('081-234-5678'), '0812345678')
 })

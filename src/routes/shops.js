@@ -18,6 +18,13 @@ const { resolvePublicApiBase } = require('../utils/publicApiBase')
 const { getBookingSiteContent } = require('../utils/bookingSite')
 const { isShopFeatureOn } = require('../utils/shopFeatureFlags')
 const { isAllowedFolder, isAllowedFilename, readFolderImage, mimeForFilename } = require('../utils/bookingSiteImages')
+const {
+  getDirectoryBranding,
+  saveDirectoryImage,
+  removeDirectoryImage,
+  readDirectoryImage,
+  listDirectoryShops,
+} = require('../utils/directoryBranding')
 
 const SHOP_RETURN = 'id, slug, name, is_active, created_at, usage_limit_days, usage_started_at'
 
@@ -52,6 +59,69 @@ async function requireSuperAdminUser(req, res, next) {
 
 router.get('/presets', (_req, res) => {
   res.json({ presets: listShopPresets() })
+})
+
+router.get('/directory-branding', async (req, res) => {
+  try {
+    const branding = await getDirectoryBranding(getPool())
+    res.json(branding)
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+router.get('/directory-image/:kind', async (req, res) => {
+  try {
+    const image = await readDirectoryImage(getPool(), String(req.params.kind || '').toLowerCase())
+    if (!image) return res.status(404).json({ error: 'ไม่พบรูป' })
+    res.set('Cache-Control', 'public, max-age=86400')
+    res.type(image.mime)
+    res.send(image.buffer)
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+router.get('/directory', async (req, res) => {
+  try {
+    const shops = await listDirectoryShops(getPool())
+    res.json({ shops })
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+router.post('/directory-branding/image', auth, async (req, res) => {
+  try {
+    const pool = getPool()
+    if (!(await isSuperAdmin(pool, req.user.id))) {
+      return res.status(403).json({ error: 'เฉพาะแอดมินหลักเท่านั้น' })
+    }
+    const saved = await saveDirectoryImage(
+      pool,
+      String(req.body?.kind || '').toLowerCase(),
+      req.body?.image_data,
+      req.body?.image_mime
+    )
+    if (saved.error) return res.status(saved.status || 400).json({ error: saved.error })
+    res.json({ success: true, ...saved, branding: await getDirectoryBranding(pool) })
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+router.delete('/directory-branding/image/:kind', auth, async (req, res) => {
+  try {
+    const pool = getPool()
+    if (!(await isSuperAdmin(pool, req.user.id))) {
+      return res.status(403).json({ error: 'เฉพาะแอดมินหลักเท่านั้น' })
+    }
+    const removed = await removeDirectoryImage(pool, String(req.params.kind || '').toLowerCase())
+    if (removed.error) return res.status(removed.status || 400).json({ error: removed.error })
+    res.json({ success: true, ...removed, branding: await getDirectoryBranding(pool) })
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
 })
 
 router.get('/', async (req, res) => {

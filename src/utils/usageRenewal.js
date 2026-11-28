@@ -14,6 +14,8 @@ const SETTING_KEYS = {
   options: 'renewal_options',
   priceNoLine: 'renewal_price_per_month_no_line',
   priceWithLine: 'renewal_price_per_month_with_line',
+  tierNoLineEnabled: 'renewal_tier_no_line_enabled',
+  tierWithLineEnabled: 'renewal_tier_with_line_enabled',
   bannerDaysBefore: 'renewal_banner_days_before',
   qrInstruction: 'renewal_qr_instruction',
   promptpayAccountName: 'renewal_promptpay_account_name',
@@ -131,6 +133,18 @@ function findActiveOption(settings, optionId) {
   return option
 }
 
+function parseEnabledFlag(value, fallback = true) {
+  if (value == null || value === '') return fallback
+  return parseOptionalBool(value) ?? fallback
+}
+
+function isTierEnabled(settings, tier) {
+  const parsed = parseTier(tier)
+  if (!parsed) return false
+  if (parsed === 'with_line') return settings?.tier_with_line_enabled !== false
+  return settings?.tier_no_line_enabled !== false
+}
+
 function parseTier(raw) {
   const t = String(raw || '').trim()
   if (t === 'with_line' || t === 'line') return 'with_line'
@@ -168,6 +182,7 @@ function pricePerMonthForTier(settings, tier) {
 }
 
 function priceForTierMonths(settings, tier, months) {
+  if (!isTierEnabled(settings, tier)) return 0
   const m = Math.floor(Number(months))
   const rate = pricePerMonthForTier(settings, tier)
   if (!rate || !Number.isInteger(m) || m < 1 || m > 12) return 0
@@ -208,6 +223,8 @@ async function getRenewalSettings(poolOrClient) {
       options: [],
       price_per_month_no_line: DEFAULT_PRICE_NO_LINE,
       price_per_month_with_line: DEFAULT_PRICE_WITH_LINE,
+      tier_no_line_enabled: true,
+      tier_with_line_enabled: true,
       banner_days_before: DEFAULT_BANNER_DAYS_BEFORE,
       qr_instruction: DEFAULT_QR_INSTRUCTION,
       promptpay_account_name: DEFAULT_PROMPTPAY_ACCOUNT_NAME,
@@ -221,6 +238,8 @@ async function getRenewalSettings(poolOrClient) {
     [SETTING_KEYS.promptpay]: '',
     [SETTING_KEYS.priceNoLine]: String(DEFAULT_PRICE_NO_LINE),
     [SETTING_KEYS.priceWithLine]: String(DEFAULT_PRICE_WITH_LINE),
+    [SETTING_KEYS.tierNoLineEnabled]: 'true',
+    [SETTING_KEYS.tierWithLineEnabled]: 'true',
     [SETTING_KEYS.bannerDaysBefore]: String(DEFAULT_BANNER_DAYS_BEFORE),
     [SETTING_KEYS.qrInstruction]: DEFAULT_QR_INSTRUCTION,
     [SETTING_KEYS.promptpayAccountName]: DEFAULT_PROMPTPAY_ACCOUNT_NAME,
@@ -239,6 +258,8 @@ async function getRenewalSettings(poolOrClient) {
     options,
     price_per_month_no_line: parseMonthlyPrice(map[SETTING_KEYS.priceNoLine], DEFAULT_PRICE_NO_LINE),
     price_per_month_with_line: parseMonthlyPrice(map[SETTING_KEYS.priceWithLine], DEFAULT_PRICE_WITH_LINE),
+    tier_no_line_enabled: parseEnabledFlag(map[SETTING_KEYS.tierNoLineEnabled], true),
+    tier_with_line_enabled: parseEnabledFlag(map[SETTING_KEYS.tierWithLineEnabled], true),
     banner_days_before: parseBannerDaysBefore(map[SETTING_KEYS.bannerDaysBefore], DEFAULT_BANNER_DAYS_BEFORE),
     qr_instruction:
       String(map[SETTING_KEYS.qrInstruction] || DEFAULT_QR_INSTRUCTION).trim() || DEFAULT_QR_INSTRUCTION,
@@ -272,6 +293,12 @@ async function setRenewalSettings(poolOrClient, partial) {
     entries[SETTING_KEYS.priceWithLine] = String(
       parseMonthlyPrice(partial.price_per_month_with_line, DEFAULT_PRICE_WITH_LINE)
     )
+  }
+  if (Object.prototype.hasOwnProperty.call(partial, 'tier_no_line_enabled')) {
+    entries[SETTING_KEYS.tierNoLineEnabled] = partial.tier_no_line_enabled === false ? 'false' : 'true'
+  }
+  if (Object.prototype.hasOwnProperty.call(partial, 'tier_with_line_enabled')) {
+    entries[SETTING_KEYS.tierWithLineEnabled] = partial.tier_with_line_enabled === false ? 'false' : 'true'
   }
   if (Object.prototype.hasOwnProperty.call(partial, 'banner_days_before')) {
     entries[SETTING_KEYS.bannerDaysBefore] = String(
@@ -352,6 +379,8 @@ module.exports = {
   parseBannerDaysBefore,
   parseOptions,
   parseTier,
+  parseEnabledFlag,
+  isTierEnabled,
   tierIncludesLine,
   tierDisplayName,
   pricePerMonthForTier,

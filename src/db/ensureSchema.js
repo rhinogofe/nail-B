@@ -688,6 +688,94 @@ async function ensureSchema() {
     )
   }
 
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS shop_user_points (
+      shop_id UUID NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      total_points INT NOT NULL DEFAULT 0 CHECK (total_points >= 0),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (shop_id, user_id)
+    );
+    ALTER TABLE coupons ADD COLUMN IF NOT EXISTS shop_id UUID REFERENCES shops(id) ON DELETE CASCADE;
+    ALTER TABLE point_logs ADD COLUMN IF NOT EXISTS shop_id UUID REFERENCES shops(id) ON DELETE CASCADE;
+    CREATE INDEX IF NOT EXISTS ix_coupons_shop_user ON coupons (shop_id, user_id);
+    CREATE INDEX IF NOT EXISTS ix_point_logs_shop ON point_logs (shop_id);
+  `)
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS membership_packages (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      shop_id UUID NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('visits', 'credits')),
+      price INT NOT NULL CHECK (price >= 0),
+      quantity INT NOT NULL CHECK (quantity > 0),
+      is_active BOOLEAN NOT NULL DEFAULT true,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS ix_membership_packages_shop
+      ON membership_packages (shop_id, is_active, created_at);
+
+    CREATE TABLE IF NOT EXISTS user_memberships (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      shop_id UUID NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      package_id UUID REFERENCES membership_packages(id) ON DELETE SET NULL,
+      package_name TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('visits', 'credits')),
+      price INT NOT NULL DEFAULT 0 CHECK (price >= 0),
+      quantity INT NOT NULL CHECK (quantity > 0),
+      visits_remaining INT NOT NULL DEFAULT 0 CHECK (visits_remaining >= 0),
+      credits_remaining INT NOT NULL DEFAULT 0 CHECK (credits_remaining >= 0),
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'active', 'rejected')),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS ix_user_memberships_shop_user
+      ON user_memberships (shop_id, user_id, status);
+
+    ALTER TABLE bookings ADD COLUMN IF NOT EXISTS paid_via TEXT;
+    ALTER TABLE bookings ADD COLUMN IF NOT EXISTS membership_id UUID;
+    ALTER TABLE bookings ADD COLUMN IF NOT EXISTS membership_deposit_credits INT NOT NULL DEFAULT 0;
+    ALTER TABLE user_memberships ADD COLUMN IF NOT EXISTS slip_filename TEXT;
+    ALTER TABLE user_memberships ADD COLUMN IF NOT EXISTS slip_status TEXT;
+  `)
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS prize_games (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      shop_id UUID NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK (kind IN ('wheel', 'egg', 'lottery')),
+      play_cost INT NOT NULL CHECK (play_cost > 0),
+      ends_at TIMESTAMPTZ NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'cancelled', 'ended')),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS ux_prize_games_one_active
+      ON prize_games (shop_id) WHERE status = 'active';
+    CREATE TABLE IF NOT EXISTS prize_items (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      game_id UUID NOT NULL REFERENCES prize_games(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      weight INT NOT NULL CHECK (weight > 0),
+      points_reward INT NOT NULL DEFAULT 0 CHECK (points_reward >= 0),
+      sort_order INT NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS prize_plays (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      shop_id UUID NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+      game_id UUID NOT NULL REFERENCES prize_games(id) ON DELETE CASCADE,
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      prize_item_id UUID REFERENCES prize_items(id) ON DELETE SET NULL,
+      prize_name TEXT NOT NULL,
+      points_spent INT NOT NULL,
+      points_won INT NOT NULL DEFAULT 0,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS ix_prize_plays_shop_user ON prize_plays (shop_id, user_id, created_at DESC);
+    ALTER TABLE prize_items ADD COLUMN IF NOT EXISTS quantity INT;
+    ALTER TABLE prize_items ADD COLUMN IF NOT EXISTS quantity_remaining INT;
+  `)
+
   const seed = await pool.query(`SELECT COUNT(*)::int AS n FROM nailoption WHERE shop_id = $1`, [defaultShopId])
   if (seed.rows[0].n === 0) {
     await pool.query(`

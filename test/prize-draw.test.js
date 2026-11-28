@@ -1,0 +1,146 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const { normalizePrizeGameInput, pickWeightedPrize, pickLimitedPrize, playPrizeDraw } = require('../src/utils/prizeDraw')
+
+const future = new Date(Date.now() + 60 * 60 * 1000).toISOString()
+
+test('game input accepts one kind, a future end, and weighted prizes', () => {
+  const input = normalizePrizeGameInput({
+    kind: 'wheel',
+    play_cost: 10,
+    ends_at: future,
+    prizes: [
+      { name: 'แต้มคืน', weight: 25, points_reward: 20 },
+      { name: 'ไม่ได้รับ', weight: 75, points_reward: 0 },
+    ],
+  })
+  assert.equal(input.kind, 'wheel')
+  assert.equal(input.playCost, 10)
+  assert.equal(input.prizes.length, 2)
+})
+
+test('game input rejects a missing end or a single wheel prize', () => {
+  assert.throws(() => normalizePrizeGameInput({
+    kind: 'egg',
+    play_cost: 5,
+    ends_at: '',
+    prizes: [{ name: 'A', weight: 1, quantity: 1 }, { name: 'B', weight: 1, quantity: 1 }],
+  }))
+  assert.throws(() => normalizePrizeGameInput({
+    kind: 'wheel',
+    play_cost: 5,
+    ends_at: future,
+    prizes: [{ name: 'A', weight: 100 }],
+  }))
+})
+
+test('egg and lottery chances are absolute percents with a limited quantity', () => {
+  const input = normalizePrizeGameInput({
+    kind: 'egg',
+    play_cost: 10,
+    ends_at: future,
+    prizes: [{ name: 'รางวัลที่ 1', weight: 1, quantity: 3, points_reward: 100 }],
+  })
+  assert.equal(input.prizes[0].weight, 1)
+  assert.equal(input.prizes[0].quantity, 3)
+  assert.equal(input.prizes[0].points_reward, 100)
+  assert.throws(() => normalizePrizeGameInput({
+    kind: 'lottery',
+    play_cost: 10,
+    ends_at: future,
+    prizes: [
+      { name: 'A', weight: 60, quantity: 1, points_reward: 0 },
+      { name: 'B', weight: 50, quantity: 1, points_reward: 0 },
+    ],
+  }), /100%/)
+})
+
+test('game input rejects chances that do not total 100 percent', () => {
+  assert.throws(() => normalizePrizeGameInput({
+    kind: 'wheel',
+    play_cost: 10,
+    ends_at: future,
+    prizes: [
+      { name: 'A', weight: 40, points_reward: 0 },
+      { name: 'B', weight: 40, points_reward: 0 },
+    ],
+  }), /100%/)
+})
+
+test('limited draw keeps the percent until that prize stock is gone', () => {
+  const prizes = [
+    { id: 'a', name: 'รางวัลที่ 1', weight: 1, quantity_remaining: 3, points_reward: 100 },
+    { id: 'b', name: 'รางวัลที่ 2', weight: 5, quantity_remaining: 2, points_reward: 10 },
+  ]
+  assert.equal(pickLimitedPrize(prizes, () => 0.005).prize.id, 'a')
+  assert.equal(pickLimitedPrize(prizes, () => 0.02).prize.id, 'b')
+  assert.equal(pickLimitedPrize(prizes, () => 0.9).prize, null)
+  const gone = [{ ...prizes[0], quantity_remaining: 0 }, prizes[1]]
+  assert.equal(pickLimitedPrize(gone, () => 0.005).prize, null)
+  assert.equal(pickLimitedPrize(gone, () => 0.02).prize.id, 'b')
+  assert.equal(pickLimitedPrize([
+    { ...prizes[0], quantity_remaining: 0 },
+    { ...prizes[1], quantity_remaining: 0 },
+  ], () => 0).soldOut, true)
+})
+
+test('weighted pick follows the roll', () => {
+  const prizes = [
+    { id: 'a', name: 'A', weight: 1 },
+    { id: 'b', name: 'B', weight: 1 },
+  ]
+  assert.equal(pickWeightedPrize(prizes, () => 0).id, 'a')
+  assert.equal(pickWeightedPrize(prizes, () => 0.6).id, 'b')
+})
+
+test('playing spends shop points and can award points back', async () => {
+  let balance = 30
+  const inserts = []
+  const client = {
+    async query(sql, params) {
+      inserts.push({ sql, params })
+      if (sql.includes('FROM prize_games')) {
+        return { rows: [{ id: 'g1', status: 'active', ends_at: future, play_cost: 10 }] }
+      }
+      if (sql.includes('FOR UPDATE')) return { rows: [{ total_points: balance }] }
+      if (sql.includes('total_points -')) {
+        balance -= params[2]
+        return { rows: [{ total_points: balance }] }
+      }
+      if (sql.includes('INSERT INTO shop_user_points')) {
+        balance += params[2]
+        return { rows: [{ total_points: balance }] }
+      }
+      return { rows: [] }
+    },
+  }
+  const result = await playPrizeDraw(client, {
+    shopId: 'shop',
+    userId: 'user',
+    game: { id: 'g1', status: 'active', ends_at: future, play_cost: 10 },
+    prizes: [{ id: 'p1', name: 'ได้แต้ม', weight: 1, points_reward: 4 }],
+    random: () => 0,
+  })
+  assert.equal(result.points_spent, 10)
+  assert.equal(result.points_won, 4)
+  assert.equal(result.points_balance, 24)
+  assert.ok(inserts.some((call) => call.sql.includes('INSERT INTO prize_plays')))
+})
+
+test('playing stops when the shop balance is too low', async () => {
+  const client = {
+    async query(sql) {
+      if (sql.includes('FROM prize_games')) {
+        return { rows: [{ id: 'g1', status: 'active', ends_at: future, play_cost: 10 }] }
+      }
+      if (sql.includes('FOR UPDATE')) return { rows: [{ total_points: 3 }] }
+      return { rows: [] }
+    },
+  }
+  await assert.rejects(() => playPrizeDraw(client, {
+    shopId: 'shop',
+    userId: 'user',
+    game: { id: 'g1', status: 'active', ends_at: future, play_cost: 10 },
+    prizes: [{ id: 'p1', name: 'A', weight: 1, points_reward: 0 }],
+  }), /แต้มไม่พอ/)
+})
