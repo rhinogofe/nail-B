@@ -15,7 +15,7 @@ const SHOP_FEATURE_CATALOG = [
     key: 'admin_tabs',
     label: 'แท็บแอดมิน',
     icon: 'ti-layout-navbar',
-    hint: 'เปิด/ปิดแท็บในหน้าแอดมิน — ตั้งค่ารายละเอียดในกลุ่มด้านล่าง',
+    hint: 'เปิด/ปิดแท็บในหน้าแอดมิน และจัดลำดับได้ แท็บอันดับแรกที่ยังเปิดอยู่คือหน้าที่เห็นตอนเข้าแอดมิน',
     items: [
       { key: 'tab_bookings', label: 'จัดการคิว', default: true, locked: true },
       { key: 'tab_calendar', label: 'ปฏิทินจอง', default: true },

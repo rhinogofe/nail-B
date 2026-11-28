@@ -1,4 +1,9 @@
-const { getShopSettings, setShopSettings, ensureShopSettings } = require('./shopSettings')
+const { getShopSetting, getShopSettings, setShopSetting, setShopSettings, ensureShopSettings } = require('./shopSettings')
+const {
+  ADMIN_TAB_ORDER_KEY,
+  ADMIN_TAB_ORDER_DEFAULT_KEY,
+  normalizeAdminTabOrder,
+} = require('../constants/adminTabOrder')
 const {
   SHOP_FEATURE_CATALOG,
   FEATURE_ITEM_MAP,
@@ -134,6 +139,37 @@ async function setNewShopDefaultTemplate(poolOrClient, partialFeatures = {}) {
   return getNewShopDefaultTemplate(poolOrClient)
 }
 
+async function getNewShopDefaultTabOrder(poolOrClient) {
+  const defaultShopId = await getDefaultShopId(poolOrClient)
+  if (!defaultShopId) return normalizeAdminTabOrder('')
+  const stored = await getShopSetting(poolOrClient, defaultShopId, ADMIN_TAB_ORDER_DEFAULT_KEY)
+  return normalizeAdminTabOrder(stored)
+}
+
+async function setNewShopDefaultTabOrder(poolOrClient, order) {
+  const defaultShopId = await getDefaultShopId(poolOrClient)
+  if (!defaultShopId) {
+    const err = new Error('ไม่พบร้าน default')
+    err.status = 500
+    throw err
+  }
+  const normalized = normalizeAdminTabOrder(order)
+  await setShopSetting(poolOrClient, defaultShopId, ADMIN_TAB_ORDER_DEFAULT_KEY, normalized.join(','))
+  return normalized
+}
+
+async function getAdminTabOrder(poolOrClient, shopId) {
+  const stored = await getShopSetting(poolOrClient, shopId, ADMIN_TAB_ORDER_KEY)
+  if (stored != null && String(stored).trim() !== '') return normalizeAdminTabOrder(stored)
+  return normalizeAdminTabOrder('')
+}
+
+async function setAdminTabOrder(poolOrClient, shopId, order) {
+  const normalized = normalizeAdminTabOrder(order)
+  await setShopSetting(poolOrClient, shopId, ADMIN_TAB_ORDER_KEY, normalized.join(','))
+  return normalized
+}
+
 async function applyDefaultFeaturesToNewShop(poolOrClient, shopId) {
   const template = await getNewShopDefaultTemplate(poolOrClient)
   const entries = {}
@@ -141,6 +177,8 @@ async function applyDefaultFeaturesToNewShop(poolOrClient, shopId) {
     entries[featureSettingKey(key)] = enabled ? '1' : '0'
   }
   await ensureShopSettings(poolOrClient, shopId, entries)
+  const order = await getNewShopDefaultTabOrder(poolOrClient)
+  await setAdminTabOrder(poolOrClient, shopId, order)
 }
 
 async function isShopFeatureOn(poolOrClient, shopId, key) {
@@ -164,6 +202,10 @@ module.exports = {
   setShopFeatureFlags,
   getNewShopDefaultTemplate,
   setNewShopDefaultTemplate,
+  getNewShopDefaultTabOrder,
+  setNewShopDefaultTabOrder,
+  getAdminTabOrder,
+  setAdminTabOrder,
   applyDefaultFeaturesToNewShop,
   isFeatureEnabled,
   isShopFeatureOn,

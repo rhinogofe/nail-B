@@ -7,6 +7,10 @@ const {
   setShopFeatureFlags,
   getNewShopDefaultTemplate,
   setNewShopDefaultTemplate,
+  getNewShopDefaultTabOrder,
+  setNewShopDefaultTabOrder,
+  getAdminTabOrder,
+  setAdminTabOrder,
 } = require('../utils/shopFeatureFlags')
 
 function requireSuperAdminDefault(req, res) {
@@ -27,7 +31,8 @@ router.get('/defaults', async (req, res) => {
   try {
     const pool = getPool()
     const features = await getNewShopDefaultTemplate(pool)
-    res.json({ features })
+    const admin_tab_order = await getNewShopDefaultTabOrder(pool)
+    res.json({ features, admin_tab_order })
   } catch (err) {
     res.status(err.status || 500).json({ error: err.message })
   }
@@ -48,6 +53,21 @@ router.patch('/defaults', async (req, res) => {
   }
 })
 
+router.patch('/defaults/tab-order', async (req, res) => {
+  if (!requireSuperAdminDefault(req, res)) return
+  const order = req.body?.order
+  if (!Array.isArray(order)) {
+    return res.status(400).json({ error: 'ต้องระบุ order (array)' })
+  }
+  try {
+    const pool = getPool()
+    const admin_tab_order = await setNewShopDefaultTabOrder(pool, order)
+    res.json({ success: true, admin_tab_order })
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message })
+  }
+})
+
 router.get('/shops', async (req, res) => {
   if (!requireSuperAdminDefault(req, res)) return
   try {
@@ -60,12 +80,14 @@ router.get('/shops', async (req, res) => {
     const shops = []
     for (const row of result.rows) {
       const { features } = await getShopFeatureFlags(pool, row.id)
+      const admin_tab_order = await getAdminTabOrder(pool, row.id)
       shops.push({
         id: row.id,
         slug: row.slug,
         name: row.name,
         is_active: row.is_active,
         features,
+        admin_tab_order,
       })
     }
     res.json({ shops })
@@ -97,6 +119,27 @@ router.get('/:slug', async (req, res) => {
       features,
       overrides,
     })
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+router.patch('/:slug/tab-order', async (req, res) => {
+  if (!requireSuperAdminDefault(req, res)) return
+  const slug = String(req.params.slug || '').trim().toLowerCase()
+  if (!slug) return res.status(400).json({ error: 'slug ไม่ถูกต้อง' })
+  const order = req.body?.order
+  if (!Array.isArray(order)) {
+    return res.status(400).json({ error: 'ต้องระบุ order (array)' })
+  }
+  try {
+    const pool = getPool()
+    const existing = await pool.query(`SELECT id FROM shops WHERE slug = $1 LIMIT 1`, [slug])
+    const shop = existing.rows[0]
+    if (!shop) return res.status(404).json({ error: 'ไม่พบสาขา' })
+    const admin_tab_order = await setAdminTabOrder(pool, shop.id, order)
+    emitShopLive(shop.id, 'settings')
+    res.json({ success: true, admin_tab_order })
   } catch (err) {
     res.status(500).json({ error: err.message })
   }
