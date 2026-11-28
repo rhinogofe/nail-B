@@ -52,9 +52,10 @@ function monthRange(monthYm) {
   return { from, to }
 }
 
-async function listDayClosuresForMonth(poolOrClient, shopId, monthYm, staffId = null) {
-  const range = monthRange(monthYm)
-  if (!range) return []
+async function listDayClosuresBetween(poolOrClient, shopId, fromDate, toDate, staffId = null) {
+  const from = String(fromDate || '').slice(0, 10)
+  const to = String(toDate || '').slice(0, 10)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) return []
   const result = await poolOrClient.query(
     `
       SELECT id, schedule_date, staff_id
@@ -67,9 +68,15 @@ async function listDayClosuresForMonth(poolOrClient, shopId, monthYm, staffId = 
         )
       ORDER BY schedule_date ASC
     `,
-    [shopId, range.from, range.to, staffId || null]
+    [shopId, from, to, staffId || null]
   )
   return result.rows
+}
+
+async function listDayClosuresForMonth(poolOrClient, shopId, monthYm, staffId = null) {
+  const range = monthRange(monthYm)
+  if (!range) return []
+  return listDayClosuresBetween(poolOrClient, shopId, range.from, range.to, staffId)
 }
 
 async function setDayClosure(poolOrClient, shopId, date, staffId, closed) {
@@ -103,6 +110,7 @@ async function setDayClosure(poolOrClient, shopId, date, staffId, closed) {
 module.exports = {
   getDayClosureError,
   getDayClosureStatus,
+  listDayClosuresBetween,
   listDayClosuresForMonth,
   setDayClosure,
 }

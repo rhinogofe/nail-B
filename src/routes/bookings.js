@@ -438,6 +438,36 @@ router.get('/day-closure', auth, async (req, res) => {
   }
 })
 
+/** รายการวันปิดรับคิวในช่วงวันที่ — ใช้ซ่อนวันในแถบเลือกวันของลูกค้า */
+router.get('/day-closures', auth, async (req, res) => {
+  const from = String(req.query.from || '')
+  const to = String(req.query.to || '')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) {
+    return res.status(400).json({ error: 'ต้องระบุ from และ to เป็น YYYY-MM-DD' })
+  }
+  try {
+    const pool = getPool()
+    const result = await pool.query(
+      `
+        SELECT schedule_date, staff_id
+        FROM booking_day_closures
+        WHERE shop_id = $1
+          AND schedule_date BETWEEN $2 AND $3
+        ORDER BY schedule_date ASC
+      `,
+      [req.shop.id, from, to]
+    )
+    res.json(
+      (result.rows || []).map((row) => ({
+        schedule_date: String(row.schedule_date).slice(0, 10),
+        staff_id: row.staff_id || null,
+      }))
+    )
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
 router.get('/day-hours', auth, async (req, res) => {
   const { from, to, date, staff_id: staffId } = req.query
   try {
