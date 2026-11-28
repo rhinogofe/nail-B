@@ -14,7 +14,16 @@ const {
 test('catalog defaults are enabled unless specified', () => {
   assert.equal(catalogDefaultEnabled('nav_reviews'), true)
   assert.equal(catalogDefaultEnabled('tab_bookings'), true)
+  assert.equal(catalogDefaultEnabled('tab_calendar'), true)
   assert.equal(catalogDefaultEnabled('feat_booking_site'), true)
+})
+
+test('shop can disable booking calendar tab', () => {
+  const features = buildResolvedFeatures(
+    { [featureSettingKey('tab_calendar')]: '0' },
+    {}
+  )
+  assert.equal(features.tab_calendar, false)
 })
 
 test('locked tab_bookings stays enabled in resolved features', () => {

@@ -18,6 +18,7 @@ const SHOP_FEATURE_CATALOG = [
     hint: 'เปิด/ปิดแท็บในหน้าแอดมิน — ตั้งค่ารายละเอียดในกลุ่มด้านล่าง',
     items: [
       { key: 'tab_bookings', label: 'จัดการคิว', default: true, locked: true },
+      { key: 'tab_calendar', label: 'ปฏิทินจอง', default: true },
       { key: 'tab_revenue', label: 'สรุปยอด', default: true },
       { key: 'tab_services', label: 'บริการ', default: true },
       { key: 'tab_settings', label: 'ตั้งค่า', default: true },
