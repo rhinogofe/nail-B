@@ -3,7 +3,7 @@ const router = require('express').Router()
 const auth = require('../middleware/authMiddleware')
 const resolveShop = require('../middleware/resolveShop')
 const { getPool, withTransaction } = require('../db/pool')
-const { getCouponSettings } = require('../utils/couponSettings')
+const { getCouponSettings, listCouponOffers } = require('../utils/couponSettings')
 const {
   claimLegacyRewards,
   lockShopPoints,
@@ -38,11 +38,15 @@ router.get('/settings', async (req, res) => {
   try {
     const pool = getPool()
     const settings = await getCouponSettings(pool, req.shop.id)
+    const offers = await listCouponOffers(pool, req.shop.id)
+    const active = offers.filter((item) => item.is_active !== false)
+    const first = active[0] || offers[0]
     res.json({
-      discount_percent: settings.discountPercent,
-      required_points: settings.requiredPoints,
+      discount_percent: first?.discount_percent || settings.discountPercent,
+      required_points: first?.required_points || settings.requiredPoints,
       completion_points: settings.completionPoints,
       manual_completion_points: settings.manualCompletionPoints,
+      offers: active,
     })
   } catch (err) {
     res.status(500).json({ error: err.message })
@@ -55,7 +59,7 @@ router.get('/my', auth, async (req, res) => {
     await withTransaction((client) => claimLegacyRewards(client, req.user.id, req.shop.id))
     const result = await pool.query(
       `
-        SELECT id, coupon_code, discount_percent, required_points, is_used, used_at, created_at
+        SELECT id, coupon_code, discount_percent, required_points, is_used, used_at, created_at, offer_name, expires_at
         FROM coupons
         WHERE user_id = $1 AND shop_id = $2
         ORDER BY created_at DESC
@@ -71,7 +75,17 @@ router.get('/my', auth, async (req, res) => {
 router.post('/redeem', auth, async (req, res) => {
   try {
     const pool = getPool()
-    const { discountPercent, requiredPoints } = await getCouponSettings(pool, req.shop.id)
+    const offers = (await listCouponOffers(pool, req.shop.id)).filter((item) => item.is_active !== false)
+    const requestedId = String(req.body?.offer_id || '')
+    const offer = requestedId
+      ? offers.find((item) => String(item.id) === requestedId)
+      : (offers.length === 1 ? offers[0] : null)
+    if (!offer) {
+      return res.status(400).json({ error: offers.length ? 'เลือกคูปองที่จะแลก' : 'สาขานี้ยังไม่มีคูปอง' })
+    }
+    const requiredPoints = Number(offer.required_points)
+    const validDays = Number(offer.valid_days)
+    const days = Number.isInteger(validDays) && validDays > 0 ? validDays : null
 
     const coupon = await withTransaction(async (client) => {
       await claimLegacyRewards(client, req.user.id, req.shop.id)
@@ -92,11 +106,16 @@ router.post('/redeem', auth, async (req, res) => {
 
       const created = await client.query(
         `
-          INSERT INTO coupons (user_id, shop_id, coupon_code, discount_percent, required_points)
-          VALUES ($1, $2, $3, $4, $5)
-          RETURNING id, coupon_code, discount_percent, required_points, created_at
+          INSERT INTO coupons (
+            user_id, shop_id, coupon_code, discount_percent, required_points, offer_id, offer_name, expires_at
+          )
+          VALUES (
+            $1, $2, $3, $4, $5, $6, $7,
+            CASE WHEN $8::int IS NULL THEN NULL ELSE NOW() + make_interval(days => $8::int) END
+          )
+          RETURNING id, coupon_code, discount_percent, required_points, offer_name, expires_at, created_at
         `,
-        [req.user.id, req.shop.id, code, discountPercent, requiredPoints]
+        [req.user.id, req.shop.id, code, offer.discount_percent, requiredPoints, offer.id, offer.name, days]
       )
 
       return created.rows[0]

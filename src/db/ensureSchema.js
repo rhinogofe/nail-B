@@ -738,13 +738,30 @@ async function ensureSchema() {
     ALTER TABLE bookings ADD COLUMN IF NOT EXISTS membership_deposit_credits INT NOT NULL DEFAULT 0;
     ALTER TABLE user_memberships ADD COLUMN IF NOT EXISTS slip_filename TEXT;
     ALTER TABLE user_memberships ADD COLUMN IF NOT EXISTS slip_status TEXT;
+    ALTER TABLE membership_packages ADD COLUMN IF NOT EXISTS valid_days INT;
+    ALTER TABLE user_memberships ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+    ALTER TABLE coupons ADD COLUMN IF NOT EXISTS offer_id UUID;
+    ALTER TABLE coupons ADD COLUMN IF NOT EXISTS offer_name TEXT;
+    ALTER TABLE coupons ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+    CREATE TABLE IF NOT EXISTS coupon_offers (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      shop_id UUID NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      discount_percent INT NOT NULL CHECK (discount_percent BETWEEN 1 AND 100),
+      required_points INT NOT NULL CHECK (required_points > 0),
+      valid_days INT,
+      is_active BOOLEAN NOT NULL DEFAULT true,
+      sort_order INT NOT NULL DEFAULT 0,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS ix_coupon_offers_shop ON coupon_offers (shop_id, is_active, sort_order);
   `)
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS prize_games (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       shop_id UUID NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
-      kind TEXT NOT NULL CHECK (kind IN ('wheel', 'egg', 'lottery')),
+      kind TEXT NOT NULL CHECK (kind IN ('wheel', 'egg', 'lottery', 'slot')),
       play_cost INT NOT NULL CHECK (play_cost > 0),
       ends_at TIMESTAMPTZ NOT NULL,
       status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'cancelled', 'ended')),
@@ -784,6 +801,38 @@ async function ensureSchema() {
       ON prize_plays (game_id, ticket_number)
       WHERE ticket_number IS NOT NULL;
   `)
+
+  await pool.query(`
+    DO $$
+    DECLARE cname text;
+    BEGIN
+      FOR cname IN
+        SELECT con.conname
+        FROM pg_constraint con
+        JOIN pg_class rel ON rel.oid = con.conrelid
+        WHERE rel.relname = 'prize_games'
+          AND con.contype = 'c'
+          AND pg_get_constraintdef(con.oid) LIKE '%kind%'
+          AND pg_get_constraintdef(con.oid) NOT LIKE '%slot%'
+      LOOP
+        EXECUTE format('ALTER TABLE prize_games DROP CONSTRAINT %I', cname);
+      END LOOP;
+    END $$;
+  `)
+  const prizeKindCheck = await pool.query(`
+    SELECT 1
+    FROM pg_constraint con
+    JOIN pg_class rel ON rel.oid = con.conrelid
+    WHERE rel.relname = 'prize_games'
+      AND con.conname = 'prize_games_kind_check'
+    LIMIT 1
+  `)
+  if (!prizeKindCheck.rows.length) {
+    await pool.query(`
+      ALTER TABLE prize_games ADD CONSTRAINT prize_games_kind_check
+        CHECK (kind IN ('wheel', 'egg', 'lottery', 'slot'));
+    `)
+  }
 
   const seed = await pool.query(`SELECT COUNT(*)::int AS n FROM nailoption WHERE shop_id = $1`, [defaultShopId])
   if (seed.rows[0].n === 0) {

@@ -26,6 +26,7 @@ const {
   getDayHoursForDate,
   getDayHoursForMonth,
   buildFullDayHourWindows,
+  normalizeGeneratedDayHourWindows,
   windowToMinutes,
   computeDayHourCascadeUpdates,
 } = require('../utils/bookingDayHours')
@@ -34,6 +35,7 @@ const { isShopFeatureOn } = require('../utils/shopFeatureFlags')
 const {
   refundMembershipHold,
   deductMembershipCreditsOnComplete,
+  completeBookingTotal,
 } = require('../utils/membership')
 const {
   getBookingSlotHours,
@@ -275,6 +277,10 @@ async function fetchAdminBookingWithOptions(client, shopId, bookingId) {
         b.end_minute,
         b.status,
         b.paid_via,
+        b.membership_id,
+        b.membership_deposit_credits,
+        um.package_name AS membership_package_name,
+        um.kind AS membership_kind,
         b.created_at,
         b.completed_at,
         b.total,
@@ -285,6 +291,7 @@ async function fetchAdminBookingWithOptions(client, shopId, bookingId) {
         NULLIF(BTRIM(u.gmail), '') AS user_gmail
       FROM bookings b
       JOIN users u ON u.id = b.user_id
+      LEFT JOIN user_memberships um ON um.id = b.membership_id
       WHERE b.id = $1 AND b.shop_id = $2
     `,
     [bookingId, shopId]
@@ -358,6 +365,10 @@ router.get('/bookings', async (req, res) => {
           b.end_minute,
           b.status,
           b.paid_via,
+          b.membership_id,
+          b.membership_deposit_credits,
+          um.package_name AS membership_package_name,
+          um.kind AS membership_kind,
           b.created_at,
           b.completed_at,
           b.total,
@@ -377,6 +388,7 @@ router.get('/bookings', async (req, res) => {
         LEFT JOIN shop_user_points sup ON sup.user_id = u.id AND sup.shop_id = b.shop_id
         LEFT JOIN staff st ON st.id = b.staff_id
         LEFT JOIN booking_payment_slips bps ON bps.booking_id = b.id
+        LEFT JOIN user_memberships um ON um.id = b.membership_id
         ${where}
         ORDER BY b.booking_date ASC, b.start_hour ASC
       `,
@@ -514,6 +526,7 @@ router.get('/revenue/summary', async (req, res) => {
         SELECT
           to_char(booking_date, 'YYYY-MM-DD') AS date,
           COUNT(*) FILTER (WHERE status = 'done')::int AS done_count,
+          COUNT(*) FILTER (WHERE status = 'done' AND paid_via = 'membership_visits')::int AS visit_membership_done_count,
           COALESCE(SUM(total) FILTER (WHERE status = 'done' AND total IS NOT NULL), 0)::numeric AS total_amount
         FROM bookings
         WHERE shop_id = $1 AND booking_date BETWEEN $2 AND $3${staffClause}
@@ -527,6 +540,7 @@ router.get('/revenue/summary', async (req, res) => {
       `
         SELECT
           COUNT(*) FILTER (WHERE status = 'done')::int AS done_count,
+          COUNT(*) FILTER (WHERE status = 'done' AND paid_via = 'membership_visits')::int AS visit_membership_done_count,
           COALESCE(SUM(total) FILTER (WHERE status = 'done' AND total IS NOT NULL), 0)::numeric AS total_amount
         FROM bookings
         WHERE shop_id = $1 AND booking_date BETWEEN $2 AND $3${staffClause}
@@ -534,24 +548,92 @@ router.get('/revenue/summary', async (req, res) => {
       prevParams
     )
 
-    const days = result.rows.map((row) => {
-      const doneCount = row.done_count
-      return {
+    const membershipParams = [shopId, from, to]
+    const prevMembershipParams = [shopId, prevFrom, prevTo]
+    const membershipSql = `
+      SELECT
+        to_char(created_at AT TIME ZONE 'Asia/Bangkok', 'YYYY-MM-DD') AS date,
+        COUNT(*) FILTER (WHERE COALESCE(price, 0) > 0)::int AS membership_count,
+        COALESCE(SUM(price) FILTER (WHERE COALESCE(price, 0) > 0), 0)::numeric AS membership_amount
+      FROM user_memberships
+      WHERE shop_id = $1
+        AND status = 'active'
+        AND (created_at AT TIME ZONE 'Asia/Bangkok')::date BETWEEN $2::date AND $3::date
+      GROUP BY 1
+    `
+    const [membershipResult, prevMembershipResult] = await Promise.all([
+      pool.query(membershipSql, membershipParams),
+      pool.query(
+        `
+          SELECT
+            COUNT(*) FILTER (WHERE COALESCE(price, 0) > 0)::int AS membership_count,
+            COALESCE(SUM(price) FILTER (WHERE COALESCE(price, 0) > 0), 0)::numeric AS membership_amount
+          FROM user_memberships
+          WHERE shop_id = $1
+            AND status = 'active'
+            AND (created_at AT TIME ZONE 'Asia/Bangkok')::date BETWEEN $2::date AND $3::date
+        `,
+        prevMembershipParams
+      ),
+    ])
+
+    const membershipByDate = new Map(
+      membershipResult.rows.map((row) => [
+        row.date,
+        {
+          membership_count: Number(row.membership_count) || 0,
+          membership_amount: Number(row.membership_amount) || 0,
+        },
+      ])
+    )
+
+    const dayMap = new Map()
+    for (const row of result.rows) {
+      const doneCount = Number(row.done_count) || 0
+      const visitDone = Number(row.visit_membership_done_count) || 0
+      const depositCount = Math.max(0, doneCount - visitDone)
+      dayMap.set(row.date, {
         date: row.date,
         done_count: doneCount,
-        deposit_amount: doneCount * depositRate,
-        total_amount: Number(row.total_amount),
+        deposit_count: depositCount,
+        deposit_amount: depositCount * depositRate,
+        total_amount: Number(row.total_amount) || 0,
+        membership_count: 0,
+        membership_amount: 0,
+      })
+    }
+    for (const [date, mem] of membershipByDate) {
+      const cur = dayMap.get(date) || {
+        date,
+        done_count: 0,
+        deposit_count: 0,
+        deposit_amount: 0,
+        total_amount: 0,
+        membership_count: 0,
+        membership_amount: 0,
       }
-    })
+      cur.membership_count = mem.membership_count
+      cur.membership_amount = mem.membership_amount
+      dayMap.set(date, cur)
+    }
+    const days = [...dayMap.values()].sort((a, b) => a.date.localeCompare(b.date))
 
     const month_deposit_total = days.reduce((sum, row) => sum + row.deposit_amount, 0)
+    const month_deposit_count = days.reduce((sum, row) => sum + row.deposit_count, 0)
     const month_total = days.reduce((sum, row) => sum + row.total_amount, 0)
     const month_done_count = days.reduce((sum, row) => sum + row.done_count, 0)
+    const month_membership_total = days.reduce((sum, row) => sum + row.membership_amount, 0)
+    const month_membership_count = days.reduce((sum, row) => sum + row.membership_count, 0)
 
     const prevRow = prevResult.rows[0] || {}
+    const prevVisitDone = Number(prevRow.visit_membership_done_count) || 0
     const prev_month_done_count = Number(prevRow.done_count) || 0
+    const prev_month_deposit_count = Math.max(0, prev_month_done_count - prevVisitDone)
     const prev_month_total = Number(prevRow.total_amount) || 0
-    const prev_month_deposit_total = prev_month_done_count * depositRate
+    const prev_month_deposit_total = prev_month_deposit_count * depositRate
+    const prevMem = prevMembershipResult.rows[0] || {}
+    const prev_month_membership_total = Number(prevMem.membership_amount) || 0
+    const prev_month_membership_count = Number(prevMem.membership_count) || 0
 
     function pctChange(current, previous) {
       if (previous === 0) return current === 0 ? 0 : null
@@ -564,13 +646,19 @@ router.get('/revenue/summary', async (req, res) => {
       deposit_rate: depositRate,
       days,
       month_deposit_total,
+      month_deposit_count,
       month_total,
       month_done_count,
+      month_membership_total,
+      month_membership_count,
       prev_month_deposit_total,
       prev_month_total,
       prev_month_done_count,
+      prev_month_membership_total,
+      prev_month_membership_count,
       deposit_change_pct: pctChange(month_deposit_total, prev_month_deposit_total),
       total_change_pct: pctChange(month_total, prev_month_total),
+      membership_change_pct: pctChange(month_membership_total, prev_month_membership_total),
     })
   } catch (err) {
     res.status(err.status || 500).json({ error: err.message })
@@ -1376,13 +1464,20 @@ router.post('/day-hours/generate-full-day', async (req, res) => {
       getShopHours(pool, shopId),
       getBookingSlotHours(pool, shopId),
     ])
-    const windows = buildFullDayHourWindows({
-      openHour: shopHours.openHour,
-      lastBookingHour: shopHours.lastBookingHour,
-      slotHours,
-    })
-    if (!windows.length) {
-      return res.status(400).json({ error: 'ไม่สามารถสร้างช่วงเวลาจากเวลาเปิด-ปิดปกติได้' })
+    let windows
+    if (Array.isArray(req.body?.windows)) {
+      const normalized = normalizeGeneratedDayHourWindows(req.body.windows, scheduleDate, slotHours)
+      if (!normalized.ok) return res.status(400).json({ error: normalized.error })
+      windows = normalized.windows
+    } else {
+      windows = buildFullDayHourWindows({
+        openHour: shopHours.openHour,
+        lastBookingHour: shopHours.lastBookingHour,
+        slotHours,
+      })
+      if (!windows.length) {
+        return res.status(400).json({ error: 'ไม่สามารถสร้างช่วงเวลาจากเวลาเปิด-ปิดปกติได้' })
+      }
     }
 
     const rows = await withTransaction(async (client) => {
@@ -2278,12 +2373,23 @@ router.patch('/coupons/use', async (req, res) => {
         WHERE coupon_code = $1
           AND shop_id = $2
           AND is_used = false
-        RETURNING id, coupon_code, discount_percent, user_id
+          AND (expires_at IS NULL OR expires_at > NOW())
+        RETURNING id, coupon_code, discount_percent, user_id, expires_at
       `,
       [couponCode, req.shop.id]
     )
 
     if (!result.rows[0]) {
+      const expired = await pool.query(
+        `
+          SELECT expires_at
+          FROM coupons
+          WHERE coupon_code = $1 AND shop_id = $2 AND is_used = false AND expires_at <= NOW()
+          LIMIT 1
+        `,
+        [couponCode, req.shop.id]
+      )
+      if (expired.rows[0]) return res.status(400).json({ error: 'คูปองนี้หมดอายุแล้ว' })
       return res.status(404).json({ error: 'ไม่พบคูปองของสาขานี้ หรือคูปองถูกใช้ไปแล้ว' })
     }
 
@@ -2407,11 +2513,6 @@ router.patch('/bookings/:id/revert-payment', async (req, res) => {
 })
 
 router.patch('/bookings/:id/complete', async (req, res) => {
-  const total = Number(req.body?.total)
-  if (!Number.isFinite(total) || total < 0) {
-    return res.status(400).json({ error: 'กรุณาระบุยอดเงินที่ถูกต้อง' })
-  }
-
   try {
     const shopId = req.shop.id
     const pool = getPool()
@@ -2442,6 +2543,7 @@ router.patch('/bookings/:id/complete', async (req, res) => {
       }
       const row = found.rows[0]
       completedDate = row.booking_date
+      const total = completeBookingTotal(row, req.body?.total)
 
       await client.query(
         `UPDATE bookings SET status = 'done', completed_at = NOW(), total = $3 WHERE id = $1 AND shop_id = $2`,
@@ -4476,6 +4578,7 @@ router.delete('/chat/messages/:messageId', async (req, res) => {
 })
 
 router.use('/membership', require('./adminMembership'))
+router.use('/coupon-offers', require('./adminCouponOffers'))
 router.use('/prizes', require('./adminPrizes'))
 router.use('/usage-renewal', require('./adminUsageRenewal'))
 router.use('/bookings/payment-slips', require('./adminBookingPaymentSlips'))

@@ -5,6 +5,7 @@ const {
   validateDayHourPayload,
   buildFullDayHourWindows,
   computeDayHourCascadeUpdates,
+  normalizeGeneratedDayHourWindows,
 } = require('../src/utils/bookingDayHours')
 
 test('windowsOverlap detects overlapping ranges', () => {
@@ -52,6 +53,31 @@ test('validateDayHourPayload accepts valid window', () => {
   )
   assert.equal(result.ok, true)
   assert.equal(result.start_hour, 14)
+})
+
+test('normalizeGeneratedDayHourWindows accepts adjacent table slots', () => {
+  const result = normalizeGeneratedDayHourWindows(
+    [
+      { start_hour: 10, start_minute: 0, end_hour: 11, end_minute: 0 },
+      { start_hour: 11, start_minute: 0, end_hour: 12, end_minute: 0 },
+      { start_hour: 20, start_minute: 30, end_hour: 21, end_minute: 0 },
+    ],
+    '2026-12-01'
+  )
+  assert.equal(result.ok, true)
+  assert.equal(result.windows.length, 3)
+  assert.equal(result.windows[2].start_minute, 30)
+})
+
+test('normalizeGeneratedDayHourWindows rejects overlap', () => {
+  const result = normalizeGeneratedDayHourWindows(
+    [
+      { start_hour: 10, start_minute: 0, end_hour: 12, end_minute: 0 },
+      { start_hour: 11, start_minute: 0, end_hour: 13, end_minute: 0 },
+    ],
+    '2026-12-01'
+  )
+  assert.equal(result.ok, false)
 })
 
 test('buildFullDayHourWindows packs shop hours like dynamic mode', () => {

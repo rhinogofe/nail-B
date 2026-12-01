@@ -335,6 +335,25 @@ test('scenario: frontend shouldUseDynamicCustomDaySlots matches backend', async 
   }
 })
 
+test('scenario: 1-hour custom windows stay separate when shop slots are 2 hours', async () => {
+  const fe = await loadFrontendSlots()
+  const params = {
+    slotHours: 2,
+    bookings: [],
+    blocks: [],
+    dayWindows: [
+      { start_hour: 12, start_minute: 0, end_hour: 13, end_minute: 0 },
+      { start_hour: 13, start_minute: 0, end_hour: 14, end_minute: 0 },
+    ],
+    openHour: 9,
+    lastBookingHour: 18,
+  }
+  const be = buildDynamicBookableSlots(params)
+  const feSlots = fe.buildDynamicBookableSlots(params)
+  assert.deepEqual(slotKeys(be), ['12:0-13:0', '13:0-14:0'])
+  assert.deepEqual(slotKeys(feSlots), ['12:0-13:0', '13:0-14:0'])
+})
+
 test('scenario: frontend visible bookable slots match backend select slots', async () => {
   const fe = await loadFrontendSlots()
   const params = {

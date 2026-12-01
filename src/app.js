@@ -15,6 +15,8 @@ const { getPool } = require('./db/pool')
 const { expireUnpaidBookings } = require('./utils/unpaidExpire')
 const { processUpcomingBookingReminders } = require('./utils/bookingUpcomingReminders')
 const { expireOldChatImages } = require('./utils/chatImages')
+const { expireStaleChats } = require('./utils/chatRetention')
+const { deleteUnusedAccounts } = require('./utils/unusedUserCleanup')
 const { expireBookingPaymentSlips } = require('./utils/expireBookingPaymentSlips')
 const { logLineBotTokenStatus } = require('./utils/linePushSettings')
 const {
@@ -138,6 +140,36 @@ async function startServer() {
 
   runChatImageCleanup()
   setInterval(runChatImageCleanup, 60 * 60 * 1000)
+
+  async function runChatRetention() {
+    try {
+      const pool = getPool()
+      const result = await expireStaleChats(pool)
+      if (result.conversations > 0 || result.systemMessages > 0) {
+        console.log(
+          `💬 Removed ${result.conversations} idle chat(s) and ${result.systemMessages} old system message(s)`
+        )
+      }
+    } catch (err) {
+      console.error('expireStaleChats:', err.message)
+    }
+  }
+
+  runChatRetention()
+  setInterval(runChatRetention, 60 * 60 * 1000)
+
+  async function runUnusedUserCleanup() {
+    try {
+      const pool = getPool()
+      const count = await deleteUnusedAccounts(pool)
+      if (count > 0) console.log(`👤 Removed ${count} unused account(s) with no bookings`)
+    } catch (err) {
+      console.error('deleteUnusedAccounts:', err.message)
+    }
+  }
+
+  runUnusedUserCleanup()
+  setInterval(runUnusedUserCleanup, 60 * 60 * 1000)
 
   async function runBookingSlipCleanup() {
     try {

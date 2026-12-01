@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { normalizePrizeGameInput, pickWeightedPrize, pickLimitedPrize, pickCustomerTicket, normalizeDrawNumber, playPrizeDraw } = require('../src/utils/prizeDraw')
+const { normalizePrizeGameInput, toCustomerPrizes, pickWeightedPrize, pickLimitedPrize, pickCustomerTicket, normalizeDrawNumber, playPrizeDraw } = require('../src/utils/prizeDraw')
 
 const future = new Date(Date.now() + 60 * 60 * 1000).toISOString()
 
@@ -55,6 +55,30 @@ test('egg chances are absolute percents with a limited quantity', () => {
   }), /100%/)
 })
 
+test('slot games keep the six symbols and accept custom multipliers', () => {
+  const input = normalizePrizeGameInput({
+    kind: 'slot',
+    ends_at: future,
+    prizes: [
+      { points_reward: 80 },
+      { points_reward: 20 },
+      { points_reward: 12 },
+      { points_reward: 8 },
+      { points_reward: 4 },
+      { points_reward: 2 },
+    ],
+  })
+  assert.equal(input.kind, 'slot')
+  assert.equal(input.prizes.length, 6)
+  assert.equal(input.prizes[0].name.includes('7'), true)
+  assert.deepEqual(input.prizes.map((item) => item.points_reward), [80, 20, 12, 8, 4, 2])
+  assert.throws(() => normalizePrizeGameInput({
+    kind: 'slot',
+    ends_at: future,
+    prizes: [{ points_reward: 0 }],
+  }), /ตัวคูณ/)
+})
+
 test('lottery accepts several prizes with their own points', () => {
   const input = normalizePrizeGameInput({
     kind: 'lottery',
@@ -91,6 +115,22 @@ test('game input rejects chances that do not total 100 percent', () => {
       { name: 'B', weight: 40, points_reward: 0 },
     ],
   }), /100%/)
+})
+
+test('customer prizes keep weights for the wheel but hide winning numbers', () => {
+  const [row] = toCustomerPrizes([{
+    id: 'p1',
+    name: 'รางวัลที่ 1',
+    weight: 40,
+    points_reward: 10,
+    quantity: 3,
+    quantity_remaining: 2,
+    sort_order: 0,
+    winning_number: '123456',
+  }])
+  assert.equal(row.name, 'รางวัลที่ 1')
+  assert.equal(row.weight, 40)
+  assert.equal(row.winning_number, null)
 })
 
 test('limited draw keeps the percent until that prize stock is gone', () => {
@@ -151,6 +191,23 @@ test('playing spends shop points and can award points back', async () => {
   assert.equal(result.points_won, 4)
   assert.equal(result.points_balance, 24)
   assert.ok(inserts.some((call) => call.sql.includes('INSERT INTO prize_plays')))
+})
+
+test('slot games cannot spend shop points through the play API', async () => {
+  const client = {
+    async query(sql) {
+      if (sql.includes('FROM prize_games')) {
+        return { rows: [{ id: 'g1', kind: 'slot', status: 'active', ends_at: future, play_cost: 10 }] }
+      }
+      return { rows: [] }
+    },
+  }
+  await assert.rejects(() => playPrizeDraw(client, {
+    shopId: 'shop',
+    userId: 'user',
+    game: { id: 'g1', kind: 'slot', status: 'active', ends_at: future, play_cost: 10 },
+    prizes: [],
+  }), /เหรียญในเกม|ไม่หักแต้ม/)
 })
 
 test('playing stops when the shop balance is too low', async () => {

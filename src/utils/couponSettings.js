@@ -72,6 +72,66 @@ async function awardCompletionPoints(client, shopId, userId, bookingId, completi
   return points
 }
 
+function normalizeCouponOfferInput(body = {}) {
+  const name = String(body.name || '').trim()
+  const discountPercent = Math.round(Number(body.discount_percent))
+  const requiredPoints = Math.round(Number(body.required_points))
+  const rawDays = body.valid_days
+  let validDays = null
+  if (rawDays != null && rawDays !== '') {
+    validDays = Math.round(Number(rawDays))
+    if (!Number.isInteger(validDays) || validDays < 1 || validDays > 3650) {
+      const err = new Error('อายุคูปองต้องเป็นจำนวนวันตั้งแต่ 1')
+      err.status = 400
+      throw err
+    }
+  }
+  if (!name || name.length > 40) {
+    const err = new Error('ชื่อคูปองต้องไม่เกิน 40 ตัวอักษร')
+    err.status = 400
+    throw err
+  }
+  if (!Number.isInteger(discountPercent) || discountPercent < 1 || discountPercent > 100) {
+    const err = new Error('ส่วนลดต้องอยู่ระหว่าง 1 ถึง 100')
+    err.status = 400
+    throw err
+  }
+  if (!Number.isInteger(requiredPoints) || requiredPoints < 1) {
+    const err = new Error('แต้มที่ใช้แลกต้องมากกว่า 0')
+    err.status = 400
+    throw err
+  }
+  return {
+    name,
+    discountPercent,
+    requiredPoints,
+    validDays,
+    isActive: body.is_active !== false,
+  }
+}
+
+const OFFER_COLUMNS = `
+  id, name, discount_percent, required_points, valid_days, is_active, sort_order, created_at
+`
+
+async function listCouponOffers(pool, shopId) {
+  const existing = await pool.query(
+    `SELECT ${OFFER_COLUMNS} FROM coupon_offers WHERE shop_id = $1 ORDER BY sort_order ASC, created_at ASC`,
+    [shopId]
+  )
+  if (existing.rows.length) return existing.rows
+  const settings = await getCouponSettings(pool, shopId)
+  const seeded = await pool.query(
+    `
+      INSERT INTO coupon_offers (shop_id, name, discount_percent, required_points, valid_days, is_active, sort_order)
+      VALUES ($1, $2, $3, $4, NULL, true, 0)
+      RETURNING ${OFFER_COLUMNS}
+    `,
+    [shopId, `ลด ${settings.discountPercent}%`, settings.discountPercent, settings.requiredPoints]
+  )
+  return seeded.rows
+}
+
 module.exports = {
   DEFAULT_DISCOUNT,
   DEFAULT_REQUIRED_POINTS,
@@ -79,4 +139,6 @@ module.exports = {
   getCouponSettings,
   setCouponSettings,
   awardCompletionPoints,
+  normalizeCouponOfferInput,
+  listCouponOffers,
 }

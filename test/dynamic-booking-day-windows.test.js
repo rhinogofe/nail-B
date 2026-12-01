@@ -60,6 +60,24 @@ test('dynamic slots chain again after a second extended booking', () => {
   )
 })
 
+test('1-hour custom windows stay separate when shop slots are 2 hours', () => {
+  const slots = buildDynamicBookableSlots({
+    slotHours: 2,
+    bookings: [],
+    blocks: [],
+    dayWindows: [
+      { start_hour: 12, start_minute: 0, end_hour: 13, end_minute: 0 },
+      { start_hour: 13, start_minute: 0, end_hour: 14, end_minute: 0 },
+    ],
+    openHour: 9,
+    lastBookingHour: 18,
+  })
+  assert.deepEqual(
+    slots.map((s) => `${s.startHour}:${s.startMinute}-${s.endHour}:${s.endMinute}`),
+    ['12:0-13:0', '13:0-14:0']
+  )
+})
+
 test('dynamic slots do not fill gaps between separate day windows', () => {
   const dayWindows = [
     { start_hour: 10, start_minute: 0, end_hour: 12, end_minute: 0 },

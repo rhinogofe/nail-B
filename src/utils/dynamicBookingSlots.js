@@ -42,6 +42,33 @@ function mergeIntervals(intervals) {
   return merged
 }
 
+function mergeDayWindowRangesForSlotLength(ranges, slotHours) {
+  const slotLenM = normalizeBookingSlotHours(slotHours) * 60
+  const sorted = [...ranges]
+    .filter((i) => i.endM > i.startM)
+    .sort((a, b) => a.startM - b.startM)
+  const merged = []
+  for (const interval of sorted) {
+    const last = merged[merged.length - 1]
+    if (!last || interval.startM > last.endM) {
+      merged.push({ ...interval })
+      continue
+    }
+    if (interval.startM < last.endM) {
+      last.endM = Math.max(last.endM, interval.endM)
+      continue
+    }
+    const lastLen = last.endM - last.startM
+    const nextLen = interval.endM - interval.startM
+    if (lastLen >= slotLenM && nextLen >= slotLenM) {
+      last.endM = interval.endM
+    } else {
+      merged.push({ ...interval })
+    }
+  }
+  return merged
+}
+
 function bookingIntervals(bookings, slotHours, excludeBookingId) {
   return (bookings || [])
     .filter((b) => b.status !== 'cancelled' && String(b.id) !== String(excludeBookingId ?? ''))
@@ -186,7 +213,10 @@ function buildDynamicBookableSlots({
 
   if (occupied.some((o) => o.fullDay)) return []
 
-  const windowRanges = mergeIntervals(normalizeDayWindowRanges(dayWindows))
+  const windowRanges = mergeDayWindowRangesForSlotLength(
+    normalizeDayWindowRanges(dayWindows),
+    slot
+  )
   const openRanges = windowRanges.length
     ? windowRanges
     : [{ startM: timelineStart, endM: maxEndM }]

@@ -1,4 +1,13 @@
-const KINDS = ['wheel', 'egg', 'lottery']
+const KINDS = ['wheel', 'egg', 'lottery', 'slot']
+
+const SLOT_SYMBOLS = [
+  { id: 'seven', emoji: '7', name: 'เซเว่น', multiplier: 50 },
+  { id: 'gem', emoji: '💎', name: 'เพชร', multiplier: 25 },
+  { id: 'star', emoji: '⭐', name: 'ดาว', multiplier: 15 },
+  { id: 'bell', emoji: '🔔', name: 'กระดิ่ง', multiplier: 10 },
+  { id: 'lemon', emoji: '🍋', name: 'เลมอน', multiplier: 6 },
+  { id: 'cherry', emoji: '🍒', name: 'เชอร์รี', multiplier: 5 },
+]
 
 function httpError(message, status) {
   const err = new Error(message)
@@ -11,11 +20,28 @@ function normalizePrizeGameInput(body = {}) {
   const playCost = Math.round(Number(body.play_cost))
   const endsAt = new Date(body.ends_at)
   const rawPrizes = Array.isArray(body.prizes) ? body.prizes : []
-  if (!kind) throw httpError('เลือกรูปแบบวงล้อ ทุบไข่ หรือล็อตเตอรี่', 400)
-  if (!Number.isInteger(playCost) || playCost < 1) throw httpError('กำหนดแต้มต่อการเล่นอย่างน้อย 1', 400)
+  if (!kind) throw httpError('เลือกรูปแบบวงล้อ ทุบไข่ ล็อตเตอรี่ หรือสล็อต', 400)
   if (Number.isNaN(endsAt.getTime()) || endsAt.getTime() <= Date.now()) {
     throw httpError('กำหนดเวลาสิ้นสุดที่ยังไม่ถึง', 400)
   }
+  if (kind === 'slot') {
+    const prizes = SLOT_SYMBOLS.map((item, index) => {
+      const fromAdmin = rawPrizes[index] || rawPrizes.find((row) => row?.id === item.id)
+      const multiplier = Math.round(Number(fromAdmin?.points_reward ?? fromAdmin?.multiplier ?? item.multiplier))
+      if (!Number.isInteger(multiplier) || multiplier < 1 || multiplier > 9999) {
+        throw httpError(`ตัวคูณของ ${item.name} ต้องเป็นจำนวนเต็มตั้งแต่ 1`, 400)
+      }
+      return {
+        name: `${item.emoji} ${item.name}`,
+        weight: 1,
+        points_reward: multiplier,
+        quantity: null,
+        sort_order: index,
+      }
+    })
+    return { kind, playCost: 10, endsAt, prizes }
+  }
+  if (!Number.isInteger(playCost) || playCost < 1) throw httpError('กำหนดแต้มต่อการเล่นอย่างน้อย 1', 400)
   const limited = kind === 'egg'
   const isLottery = kind === 'lottery'
   const minPrizes = kind === 'wheel' ? 2 : 1
@@ -87,6 +113,19 @@ function pickCustomerTicket(numbers, random = Math.random) {
 
 function randomTicketNumber(random = Math.random) {
   return String(Math.floor(random() * 1000000)).padStart(6, '0')
+}
+
+function toCustomerPrizes(rows, { revealWinningNumber = false } = {}) {
+  return (rows || []).map((item) => ({
+    id: item.id,
+    name: item.name,
+    weight: Number(item.weight) || 0,
+    points_reward: Number(item.points_reward) || 0,
+    quantity: item.quantity ?? null,
+    quantity_remaining: item.quantity_remaining ?? null,
+    sort_order: item.sort_order,
+    winning_number: revealWinningNumber ? item.winning_number : null,
+  }))
 }
 
 function pickWeightedPrize(prizes, random = Math.random) {
@@ -272,6 +311,7 @@ async function playPrizeDraw(client, { shopId, userId, game, prizes, random }) {
     throw httpError('เกมนี้จบแล้ว', 400)
   }
   const kind = current.kind || game?.kind || 'wheel'
+  if (kind === 'slot') throw httpError('เกมสล็อตเล่นบนเครื่อง ไม่หักแต้มร้าน', 400)
   if (kind === 'lottery') {
     if (current.drawn_at) throw httpError('ออกรางวัลแล้ว', 400)
     return issueLotteryTicket(client, { shopId, userId, game: current, random })
@@ -349,12 +389,13 @@ async function playPrizeDraw(client, { shopId, userId, game, prizes, random }) {
     points_spent: cost,
     points_won: won,
     points_balance: pointsLeft,
-    prizes: fresh.rows,
+    prizes: toCustomerPrizes(fresh.rows),
   }
 }
 
 module.exports = {
   normalizePrizeGameInput,
+  toCustomerPrizes,
   pickWeightedPrize,
   pickLimitedPrize,
   normalizeDrawNumber,

@@ -1,8 +1,19 @@
+const LOCAL_VITE_ORIGINS = [
+  'http://localhost:5173',
+  'http://localhost:5174',
+  'http://127.0.0.1:5173',
+  'http://127.0.0.1:5174',
+]
+
 function parseAllowedOrigins() {
-  return String(process.env.FRONTEND_URL || 'http://localhost:5173')
+  const fromEnv = String(process.env.FRONTEND_URL || 'http://localhost:5173')
     .split(',')
     .map((value) => value.trim().replace(/\/$/, ''))
     .filter(Boolean)
+  if (!fromEnv.some((origin) => /localhost|127\.0\.0\.1/.test(origin))) {
+    return fromEnv
+  }
+  return [...new Set([...fromEnv, ...LOCAL_VITE_ORIGINS])]
 }
 
 function escapeRegex(value) {

@@ -186,6 +186,35 @@ function validateDayHourPayload(body, existingWindows, _slotHours = DEFAULT_SLOT
   }
 }
 
+function normalizeGeneratedDayHourWindows(rawWindows, scheduleDate, slotHours = DEFAULT_SLOT_HOURS) {
+  if (!Array.isArray(rawWindows)) {
+    return { ok: false, error: 'windows ต้องเป็นรายการช่วงเวลา' }
+  }
+  const windows = []
+  for (const window of rawWindows) {
+    const validated = validateDayHourPayload(
+      {
+        schedule_date: scheduleDate,
+        start_hour: window?.start_hour,
+        start_minute: window?.start_minute ?? 0,
+        end_hour: window?.end_hour,
+        end_minute: window?.end_minute ?? 0,
+      },
+      windows,
+      slotHours
+    )
+    if (!validated.ok) return { ok: false, error: validated.error }
+    windows.push({
+      start_hour: validated.start_hour,
+      start_minute: validated.start_minute,
+      end_hour: validated.end_hour,
+      end_minute: validated.end_minute,
+    })
+  }
+  if (!windows.length) return { ok: false, error: 'ไม่มีช่วงเวลาให้สร้าง' }
+  return { ok: true, windows }
+}
+
 function isSlotWithinDayWindows(startHour, startMinute, slotHours, dayWindows) {
   const slot = normalizeBookingSlotHours(slotHours)
   const slotStartM = toMinutes(startHour, startMinute ?? 0)
@@ -304,6 +333,7 @@ module.exports = {
   sortWindowsByStart,
   computeDayHourCascadeUpdates,
   validateDayHourPayload,
+  normalizeGeneratedDayHourWindows,
   isHourWithinDayWindows,
   getDayHoursForDate,
   getDayHoursForMonth,

@@ -4,7 +4,7 @@ const resolveShop = require('../middleware/resolveShop')
 const { getPool, withTransaction } = require('../db/pool')
 const { isShopFeatureOn } = require('../utils/shopFeatureFlags')
 const { getShopPoints } = require('../utils/shopPoints')
-const { playPrizeDraw } = require('../utils/prizeDraw')
+const { playPrizeDraw, toCustomerPrizes } = require('../utils/prizeDraw')
 
 router.use(resolveShop)
 router.use(auth)
@@ -89,10 +89,7 @@ router.get('/current', async (req, res) => {
     const revealed = Boolean(current.game?.drawn_at)
     res.json({
       game,
-      prizes: (current.prizes || []).map((item) => ({
-        ...item,
-        winning_number: revealed ? item.winning_number : null,
-      })),
+      prizes: toCustomerPrizes(current.prizes, { revealWinningNumber: revealed }),
       points,
       history: history.rows,
     })

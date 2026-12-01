@@ -12,6 +12,7 @@ const {
   isPaymentSlipUploadEnabled,
   MIME_EXT,
 } = require('../utils/bookingPaymentSlips')
+const { groupCustomerMemberships } = require('../utils/membership')
 
 router.use(resolveShop)
 router.use(auth)
@@ -31,7 +32,7 @@ router.get('/packages', async (req, res) => {
     await assertMembershipOn(pool, req.shop.id)
     const result = await pool.query(
       `
-        SELECT id, name, kind, price, quantity
+        SELECT id, name, kind, price, quantity, valid_days
         FROM membership_packages
         WHERE shop_id = $1 AND is_active = true
         ORDER BY created_at ASC, name ASC
@@ -52,8 +53,8 @@ router.get('/mine', async (req, res) => {
     const result = await pool.query(
       `
         SELECT
-          id, package_name, kind, price, quantity,
-          visits_remaining, credits_remaining, status, created_at,
+          id, package_id, package_name, kind, price, quantity,
+          visits_remaining, credits_remaining, status, created_at, expires_at,
           slip_filename, slip_status
         FROM user_memberships
         WHERE shop_id = $1 AND user_id = $2 AND status IN ('pending', 'active')
@@ -61,7 +62,7 @@ router.get('/mine', async (req, res) => {
       `,
       [req.shop.id, req.user.id]
     )
-    res.json({ memberships: result.rows })
+    res.json({ memberships: groupCustomerMemberships(result.rows) })
   } catch (err) {
     if (err.status) return res.status(err.status).json({ error: err.message })
     res.status(500).json({ error: err.message })
