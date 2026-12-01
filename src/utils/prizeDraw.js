@@ -1,4 +1,5 @@
 const KINDS = ['wheel', 'egg', 'lottery', 'slot']
+const SLOT_BETS = [10, 50, 100]
 
 const SLOT_SYMBOLS = [
   { id: 'seven', emoji: '7', name: 'เซเว่น', multiplier: 50 },
@@ -25,21 +26,31 @@ function normalizePrizeGameInput(body = {}) {
     throw httpError('กำหนดเวลาสิ้นสุดที่ยังไม่ถึง', 400)
   }
   if (kind === 'slot') {
+    const playCost = Math.round(Number(body.play_cost))
+    if (!Number.isInteger(playCost) || playCost < 1) {
+      throw httpError('กำหนดแต้มขั้นต่ำที่ต้องมีเพื่อเล่นอย่างน้อย 1', 400)
+    }
     const prizes = SLOT_SYMBOLS.map((item, index) => {
       const fromAdmin = rawPrizes[index] || rawPrizes.find((row) => row?.id === item.id)
       const multiplier = Math.round(Number(fromAdmin?.points_reward ?? fromAdmin?.multiplier ?? item.multiplier))
+      const weight = Math.round(Number(fromAdmin?.weight ?? 0))
       if (!Number.isInteger(multiplier) || multiplier < 1 || multiplier > 9999) {
         throw httpError(`ตัวคูณของ ${item.name} ต้องเป็นจำนวนเต็มตั้งแต่ 1`, 400)
       }
+      if (!Number.isInteger(weight) || weight < 1 || weight > 100) {
+        throw httpError(`โอกาสออกของ ${item.name} ต้องเป็นจำนวนเต็ม 1 ถึง 100`, 400)
+      }
       return {
         name: `${item.emoji} ${item.name}`,
-        weight: 1,
+        weight,
         points_reward: multiplier,
         quantity: null,
         sort_order: index,
       }
     })
-    return { kind, playCost: 10, endsAt, prizes }
+    const chanceTotal = prizes.reduce((sum, row) => sum + row.weight, 0)
+    if (chanceTotal !== 100) throw httpError('โอกาสออกรวมกันต้องได้ 100%', 400)
+    return { kind, playCost, endsAt, prizes }
   }
   if (!Number.isInteger(playCost) || playCost < 1) throw httpError('กำหนดแต้มต่อการเล่นอย่างน้อย 1', 400)
   const limited = kind === 'egg'
@@ -126,6 +137,55 @@ function toCustomerPrizes(rows, { revealWinningNumber = false } = {}) {
     sort_order: item.sort_order,
     winning_number: revealWinningNumber ? item.winning_number : null,
   }))
+}
+
+function slotEmojiFromPrizeName(name) {
+  return String(name || '').trim().split(/\s+/)[0] || '7'
+}
+
+function pickSlotSymbol(prizes, random = Math.random) {
+  const list = prizes || []
+  const total = list.reduce((sum, item) => sum + Number(item.weight || 0), 0)
+  if (!list.length || total <= 0) return slotEmojiFromPrizeName(list[0]?.name)
+  let roll = random() * total
+  for (const prize of list) {
+    roll -= Number(prize.weight || 0)
+    if (roll < 0) return slotEmojiFromPrizeName(prize.name)
+  }
+  return slotEmojiFromPrizeName(list[list.length - 1].name)
+}
+
+function pickSlotReels(prizes, random = Math.random) {
+  return [
+    pickSlotSymbol(prizes, random),
+    pickSlotSymbol(prizes, random),
+    pickSlotSymbol(prizes, random),
+  ]
+}
+
+function slotMultiplierForEmoji(emoji, prizes) {
+  const row = (prizes || []).find((item) => slotEmojiFromPrizeName(item.name) === emoji)
+  return Math.max(0, Number(row?.points_reward) || 0)
+}
+
+function evaluateSlotSpin(reels, bet, prizes) {
+  const stake = Math.max(0, Math.round(Number(bet) || 0))
+  const [a, b, c] = reels || []
+  if (!a || !b || !c) {
+    return { payout: 0, kind: 'lose', prizeName: 'ไม่ได้รางวัล' }
+  }
+  if (a === b && b === c) {
+    const multiplier = slotMultiplierForEmoji(a, prizes)
+    return {
+      payout: stake * multiplier,
+      kind: 'triple',
+      prizeName: `${a} สามช่อง x${multiplier}`,
+    }
+  }
+  if (a === b || b === c || a === c) {
+    return { payout: stake, kind: 'pair', prizeName: 'ออกซ้ำสองช่อง' }
+  }
+  return { payout: 0, kind: 'lose', prizeName: 'ไม่ตรง' }
 }
 
 function pickWeightedPrize(prizes, random = Math.random) {
@@ -296,7 +356,61 @@ async function drawLottery(client, { shopId, gameId, prizeId, number, random = M
   }
 }
 
-async function playPrizeDraw(client, { shopId, userId, game, prizes, random }) {
+async function playSlotSpin(client, { shopId, userId, game, prizes, bet, random = Math.random }) {
+  const locked = await client.query(
+    `
+      SELECT id, kind, status, ends_at, play_cost
+      FROM prize_games
+      WHERE id = $1 AND shop_id = $2
+      FOR UPDATE
+    `,
+    [game?.id, shopId]
+  )
+  const current = locked.rows[0]
+  if (!current || current.status !== 'active' || new Date(current.ends_at).getTime() <= Date.now()) {
+    throw httpError('เกมนี้จบแล้ว', 400)
+  }
+  if (current.kind !== 'slot') throw httpError('เกมนี้ไม่ใช่สล็อต', 400)
+  const stake = Math.round(Number(bet))
+  if (!SLOT_BETS.includes(stake)) throw httpError('เงินแทงต้องเป็น 10 50 หรือ 100 แต้ม', 400)
+  const minPlay = Number(current.play_cost) || 1
+  const { lockShopPoints, deductShopPoints, addShopPoints } = require('./shopPoints')
+  const balance = await lockShopPoints(client, shopId, userId)
+  if (balance < minPlay) throw httpError(`ต้องมีอย่างน้อย ${minPlay} แต้มจากการจองจึงจะเล่นได้`, 400)
+  if (balance < stake) throw httpError('แต้มไม่พอสำหรับเล่น', 400)
+  const spent = await deductShopPoints(client, shopId, userId, stake)
+  if (spent == null) throw httpError('แต้มไม่พอสำหรับเล่น', 400)
+
+  const reels = pickSlotReels(prizes, random)
+  const outcome = evaluateSlotSpin(reels, stake, prizes)
+  let pointsLeft = spent
+  if (outcome.payout > 0) pointsLeft = await addShopPoints(client, shopId, userId, outcome.payout)
+
+  await client.query(
+    `
+      INSERT INTO prize_plays (
+        shop_id, game_id, user_id, prize_item_id, prize_name, points_spent, points_won
+      )
+      VALUES ($1, $2, $3, NULL, $4, $5, $6)
+    `,
+    [shopId, current.id, userId, outcome.prizeName, stake, outcome.payout]
+  )
+  await client.query(
+    `INSERT INTO point_logs (user_id, shop_id, points) VALUES ($1, $2, $3)`,
+    [userId, shopId, outcome.payout - stake]
+  )
+
+  return {
+    reels,
+    points_spent: stake,
+    points_won: outcome.payout,
+    points_balance: pointsLeft,
+    prize: { name: outcome.prizeName, points_reward: outcome.payout },
+    kind: outcome.kind,
+  }
+}
+
+async function playPrizeDraw(client, { shopId, userId, game, prizes, random, bet }) {
   const locked = await client.query(
     `
       SELECT id, kind, status, ends_at, play_cost, drawn_at
@@ -311,7 +425,7 @@ async function playPrizeDraw(client, { shopId, userId, game, prizes, random }) {
     throw httpError('เกมนี้จบแล้ว', 400)
   }
   const kind = current.kind || game?.kind || 'wheel'
-  if (kind === 'slot') throw httpError('เกมสล็อตเล่นบนเครื่อง ไม่หักแต้มร้าน', 400)
+  if (kind === 'slot') return playSlotSpin(client, { shopId, userId, game: current, prizes, bet, random })
   if (kind === 'lottery') {
     if (current.drawn_at) throw httpError('ออกรางวัลแล้ว', 400)
     return issueLotteryTicket(client, { shopId, userId, game: current, random })
@@ -401,5 +515,9 @@ module.exports = {
   normalizeDrawNumber,
   pickCustomerTicket,
   playPrizeDraw,
+  playSlotSpin,
+  pickSlotReels,
+  evaluateSlotSpin,
+  SLOT_BETS,
   drawLottery,
 }

@@ -123,6 +123,61 @@ test('แก้คิวเดิมคงเวลาเริ่ม 17:30: ต
   assert.equal(matchesDynamicSlotStart(targetStart, withExclude), true)
 })
 
+test('ย่อคิว 12:00–14:00 เป็น 13:00 ได้เมื่อบริการรวม 60 นาที', () => {
+  const { resolveShortenedBookingEnd } = require('../src/utils/bookingServiceDuration')
+  const startM = 12 * 60
+  const ok = resolveShortenedBookingEnd({
+    startM,
+    currentEndM: 14 * 60,
+    requestedEndM: 13 * 60,
+    extendEnabled: true,
+    serviceMinutes: 60,
+  })
+  assert.equal(ok.endM, 13 * 60)
+  assert.equal(ok.minDurationMinutes, 60)
+
+  const tooShort = resolveShortenedBookingEnd({
+    startM,
+    currentEndM: 14 * 60,
+    requestedEndM: 12 * 60 + 30,
+    extendEnabled: true,
+    serviceMinutes: 60,
+  })
+  assert.match(tooShort.error, /สั้นสุด/)
+})
+
+test('ปิดขยายตามบริการแล้วย่อได้ถึง 15 นาที โดยไม่สนเวลารวมบริการ', () => {
+  const { resolveShortenedBookingEnd } = require('../src/utils/bookingServiceDuration')
+  const startM = 12 * 60
+  const ok = resolveShortenedBookingEnd({
+    startM,
+    currentEndM: 14 * 60,
+    requestedEndM: 12 * 60 + 15,
+    extendEnabled: false,
+    serviceMinutes: 90,
+  })
+  assert.equal(ok.endM, startM + 15)
+})
+
+test('ย่อเหลือ 13:40 แล้วช่องว่าง 20 นาทีก่อนคิว 14:00 เปิดจองเมื่อขั้นต่ำ 15 นาที', () => {
+  const available = buildDynamicBookableSlots({
+    slotHours: 2,
+    bookings: [
+      { id: 1, start_hour: 12, start_minute: 0, end_hour: 13, end_minute: 40, status: 'pending' },
+      { id: 2, start_hour: 14, start_minute: 0, end_hour: 15, end_minute: 0, status: 'pending' },
+    ],
+    blocks: [],
+    dayWindows: [{ start_hour: 12, start_minute: 0, end_hour: 16, end_minute: 0 }],
+    openHour: 9,
+    lastBookingHour: 18,
+    minGapMinutes: 15,
+  })
+  assert.equal(
+    available.some((s) => s.startHour === 13 && s.startMinute === 40 && s.endHour === 14 && s.endMinute === 0),
+    true
+  )
+})
+
 test('จำลองแอดมินแก้บริการ: เปลี่ยน nailoption_ids แล้ว backend คำนวณ end ใหม่ (ไม่ส่ง end_hour)', () => {
   const startBody = { start_hour: 17, start_minute: 30 }
   const base = normalizeSlotInput({ ...startBody, end_hour: 19, end_minute: 0 }, 2)

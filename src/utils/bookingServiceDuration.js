@@ -29,6 +29,51 @@ function getOfferedSlotMinutes(baseSlot, slotHours = 2) {
   return normalizeBookingSlotHours(slotHours) * 60
 }
 
+const MIN_SHORTEN_MINUTES = 15
+
+function formatShortenDuration(minutes) {
+  const mins = Math.max(0, Math.floor(Number(minutes) || 0))
+  const hours = Math.floor(mins / 60)
+  const rem = mins % 60
+  if (hours && rem) return `${hours} ชม. ${rem} นาที`
+  if (hours) return `${hours} ชม.`
+  return `${rem} นาที`
+}
+
+function bookingShortenFloorMinutes(extendEnabled, serviceMinutes) {
+  const service = Math.max(0, Number(serviceMinutes) || 0)
+  if (extendEnabled) return Math.max(MIN_SHORTEN_MINUTES, service)
+  return MIN_SHORTEN_MINUTES
+}
+
+function resolveShortenedBookingEnd({
+  startM,
+  currentEndM,
+  requestedEndM,
+  extendEnabled,
+  serviceMinutes = 0,
+}) {
+  if (![startM, currentEndM, requestedEndM].every((n) => Number.isFinite(n))) {
+    return { error: 'ช่วงเวลาไม่ถูกต้อง' }
+  }
+  if (requestedEndM <= startM) {
+    return { error: 'เวลาสิ้นสุดต้องหลังเวลาเริ่ม' }
+  }
+  if (requestedEndM >= currentEndM) {
+    return { error: 'เวลาจบใหม่ต้องสั้นกว่าคิวปัจจุบัน' }
+  }
+  const floor = bookingShortenFloorMinutes(extendEnabled, serviceMinutes)
+  if (requestedEndM - startM < floor) {
+    const limit = formatShortenDuration(floor)
+    return {
+      error: extendEnabled && Math.max(0, Number(serviceMinutes) || 0) > 0
+        ? `ย่อได้สั้นสุด ${limit} ตามเวลารวมบริการ`
+        : `ย่อได้สั้นสุด ${limit}`,
+    }
+  }
+  return { endM: requestedEndM, minDurationMinutes: floor }
+}
+
 function applyServiceDurationToSlot(baseSlot, totalServiceMinutes, slotHours = 2) {
   if (!baseSlot) return null
   const minMinutes = getOfferedSlotMinutes(baseSlot, slotHours)
@@ -218,9 +263,85 @@ async function finalizeBookingSlotWithServices(
   return { slot, slotHours, totalServiceMinutes }
 }
 
+async function finalizeShortenedBookingSlot(
+  poolOrClient,
+  shopId,
+  bookingDate,
+  body,
+  optionIds,
+  existingRow,
+  staffId = null
+) {
+  const { getBookingSlotHours } = require('./bookingSlotHours')
+  const slotHours = await getBookingSlotHours(poolOrClient, shopId)
+  const extendEnabled = await getExtendByServicesSetting(poolOrClient, shopId)
+  const current = normalizeSlotInput(existingRow, slotHours)
+  if (!current) return { error: 'ช่วงเวลาไม่ถูกต้อง' }
+
+  const rowDate = String(existingRow.booking_date || '').slice(0, 10)
+  if (rowDate && bookingDate && rowDate !== String(bookingDate)) {
+    return { error: 'ย่อเวลาใช้ได้เมื่อไม่ย้ายวัน' }
+  }
+
+  const startHour = body?.start_hour != null ? Number(body.start_hour) : current.startHour
+  const startMinute = body?.start_minute != null ? Number(body.start_minute) : current.startMinute
+  if (startHour !== current.startHour || startMinute !== current.startMinute) {
+    return { error: 'ย่อเวลาใช้ได้เมื่อไม่ย้ายเวลาเริ่ม' }
+  }
+  if (body?.end_hour == null) return { error: 'กรุณาเลือกเวลาจบที่ต้องการย่อ' }
+
+  const requested = normalizeSlotInput({
+    start_hour: current.startHour,
+    start_minute: current.startMinute,
+    end_hour: body.end_hour,
+    end_minute: body.end_minute ?? 0,
+  }, slotHours)
+  if (!requested) return { error: 'ช่วงเวลาไม่ถูกต้อง' }
+
+  const totalServiceMinutes = extendEnabled
+    ? await sumOptionDurationMinutes(poolOrClient, shopId, optionIds)
+    : 0
+  const decision = resolveShortenedBookingEnd({
+    startM: current.startM,
+    currentEndM: current.endM,
+    requestedEndM: requested.endM,
+    extendEnabled,
+    serviceMinutes: totalServiceMinutes,
+  })
+  if (decision.error) return { error: decision.error }
+
+  const startError = await validateBookingStartSlot(
+    poolOrClient,
+    shopId,
+    bookingDate,
+    current,
+    slotHours,
+    existingRow.id,
+    staffId
+  )
+  if (startError) return { error: startError }
+
+  const end = minutesToHm(decision.endM)
+  if (!end) return { error: 'ช่วงเวลาไม่ถูกต้อง' }
+  return {
+    slot: {
+      ...current,
+      endHour: end.hour,
+      endMinute: end.minute,
+      endM: decision.endM,
+    },
+    slotHours,
+    totalServiceMinutes,
+  }
+}
+
 module.exports = {
   applyServiceDurationToSlot,
   validateBookingStartSlot,
   validateBookingEndWithinDay,
   finalizeBookingSlotWithServices,
+  finalizeShortenedBookingSlot,
+  resolveShortenedBookingEnd,
+  bookingShortenFloorMinutes,
+  MIN_SHORTEN_MINUTES,
 }

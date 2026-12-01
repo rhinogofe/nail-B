@@ -58,14 +58,15 @@ test('egg chances are absolute percents with a limited quantity', () => {
 test('slot games keep the six symbols and accept custom multipliers', () => {
   const input = normalizePrizeGameInput({
     kind: 'slot',
+    play_cost: 10,
     ends_at: future,
     prizes: [
-      { points_reward: 80 },
-      { points_reward: 20 },
-      { points_reward: 12 },
-      { points_reward: 8 },
-      { points_reward: 4 },
-      { points_reward: 2 },
+      { weight: 20, points_reward: 80 },
+      { weight: 20, points_reward: 20 },
+      { weight: 20, points_reward: 12 },
+      { weight: 15, points_reward: 8 },
+      { weight: 15, points_reward: 4 },
+      { weight: 10, points_reward: 2 },
     ],
   })
   assert.equal(input.kind, 'slot')
@@ -74,9 +75,16 @@ test('slot games keep the six symbols and accept custom multipliers', () => {
   assert.deepEqual(input.prizes.map((item) => item.points_reward), [80, 20, 12, 8, 4, 2])
   assert.throws(() => normalizePrizeGameInput({
     kind: 'slot',
+    play_cost: 10,
     ends_at: future,
-    prizes: [{ points_reward: 0 }],
+    prizes: [{ weight: 100, points_reward: 0 }],
   }), /ตัวคูณ/)
+  assert.throws(() => normalizePrizeGameInput({
+    kind: 'slot',
+    play_cost: 10,
+    ends_at: future,
+    prizes: Array.from({ length: 6 }, () => ({ weight: 10, points_reward: 2 })),
+  }), /100%/)
 })
 
 test('lottery accepts several prizes with their own points', () => {
@@ -193,21 +201,15 @@ test('playing spends shop points and can award points back', async () => {
   assert.ok(inserts.some((call) => call.sql.includes('INSERT INTO prize_plays')))
 })
 
-test('slot games cannot spend shop points through the play API', async () => {
-  const client = {
-    async query(sql) {
-      if (sql.includes('FROM prize_games')) {
-        return { rows: [{ id: 'g1', kind: 'slot', status: 'active', ends_at: future, play_cost: 10 }] }
-      }
-      return { rows: [] }
-    },
-  }
-  await assert.rejects(() => playPrizeDraw(client, {
-    shopId: 'shop',
-    userId: 'user',
-    game: { id: 'g1', kind: 'slot', status: 'active', ends_at: future, play_cost: 10 },
-    prizes: [],
-  }), /เหรียญในเกม|ไม่หักแต้ม/)
+test('slot games spend shop points and return reels', async () => {
+  const { pickSlotReels, evaluateSlotSpin } = require('../src/utils/prizeDraw')
+  const prizes = [
+    { name: '7 เซเว่น', weight: 100, points_reward: 50 },
+  ]
+  const reels = pickSlotReels(prizes, () => 0)
+  assert.equal(reels.length, 3)
+  const outcome = evaluateSlotSpin(['7', '7', '7'], 10, prizes)
+  assert.equal(outcome.payout, 500)
 })
 
 test('playing stops when the shop balance is too low', async () => {

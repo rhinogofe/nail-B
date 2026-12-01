@@ -111,6 +111,7 @@ router.post('/play', async (req, res) => {
       userId: req.user.id,
       game: current.game,
       prizes: current.prizes,
+      bet: req.body?.bet,
     }))
     res.json({ success: true, ...result })
   } catch (err) {

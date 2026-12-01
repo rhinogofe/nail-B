@@ -13,7 +13,7 @@ const {
   validateRequiredOptions,
   normalizeOptionIds,
 } = require('../utils/bookingOptions')
-const { finalizeBookingSlotWithServices } = require('../utils/bookingServiceDuration')
+const { finalizeBookingSlotWithServices, finalizeShortenedBookingSlot } = require('../utils/bookingServiceDuration')
 const { resolveShowcaseClip, fetchShowcaseThumbnail, showcaseReferer } = require('../utils/showcaseUrl')
 const { validateBookingStartHour, validateBookingSlot, getShopHours } = require('../utils/bookingHours')
 const {
@@ -2668,8 +2668,26 @@ router.patch('/bookings/:id', async (req, res) => {
         effectiveOptionIds = currentOptions.rows.map((r) => r.nailoption_id)
       }
 
-      const shouldFinalizeSlot = hasStartHour || hasBookingDate || optionIds !== null
-      if (shouldFinalizeSlot) {
+      const wantsShorten = req.body?.shorten_end === true
+      const shouldFinalizeSlot = hasStartHour || hasBookingDate || optionIds !== null || wantsShorten
+      if (shouldFinalizeSlot && wantsShorten) {
+        const shortened = await finalizeShortenedBookingSlot(
+          client,
+          shopId,
+          effectiveDate,
+          req.body,
+          effectiveOptionIds,
+          row,
+          row.staff_id
+        )
+        if (shortened.error) {
+          throw { status: 400, message: shortened.error }
+        }
+        effectiveSlot = shortened.slot
+        slotHours = shortened.slotHours
+        await assertSlotNotBlocked(client, shopId, effectiveDate, effectiveSlot)
+        await assertSlotAvailable(client, shopId, effectiveDate, effectiveSlot, req.params.id, row.staff_id)
+      } else if (shouldFinalizeSlot) {
         slotHours = await getBookingSlotHours(client, shopId)
         const slotBody = {
           start_hour: hasStartHour ? req.body.start_hour : row.start_hour,
@@ -2752,7 +2770,7 @@ router.patch('/bookings/:id', async (req, res) => {
         updates.push(`end_minute = $${paramIdx}`)
         params.push(effectiveSlot.endMinute)
         paramIdx += 1
-      } else if ((hasBookingDate || optionIds !== null) && effectiveSlot) {
+      } else if ((hasBookingDate || optionIds !== null || wantsShorten) && effectiveSlot) {
         updates.push(`start_hour = $${paramIdx}`)
         params.push(effectiveSlot.startHour)
         paramIdx += 1
