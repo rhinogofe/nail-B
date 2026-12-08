@@ -2664,17 +2664,45 @@ router.patch('/bookings/:id', async (req, res) => {
 
       let effectiveSlot = null
       let slotHours = null
-      let effectiveOptionIds = optionIds
-      if (effectiveOptionIds === null) {
-        const currentOptions = await client.query(
-          `SELECT nailoption_id FROM booking_nailoptions WHERE booking_id = $1`,
-          [req.params.id]
-        )
-        effectiveOptionIds = currentOptions.rows.map((r) => r.nailoption_id)
+      const currentOptionsRes = await client.query(
+        `SELECT nailoption_id FROM booking_nailoptions WHERE booking_id = $1`,
+        [req.params.id]
+      )
+      const currentOptionIds = currentOptionsRes.rows.map((r) => r.nailoption_id)
+      const effectiveOptionIds = optionIds !== null ? optionIds : currentOptionIds
+      const sameOptionIds = (a, b) => {
+        const left = [...new Set((a || []).map(String))].sort()
+        const right = [...new Set((b || []).map(String))].sort()
+        return left.length === right.length && left.every((id, i) => id === right[i])
       }
+      const optionsUnchanged = optionIds === null || sameOptionIds(optionIds, currentOptionIds)
 
       const wantsShorten = req.body?.shorten_end === true
-      const shouldFinalizeSlot = hasStartHour || hasBookingDate || optionIds !== null || wantsShorten
+      slotHours = await getBookingSlotHours(client, shopId)
+      const existingSlot = normalizeSlotInput(row, slotHours)
+      const requestedStartM = hasStartHour
+        ? Number(req.body.start_hour) * 60 + Number(req.body.start_minute ?? 0)
+        : existingSlot?.startM
+      const requestedEndProvided = req.body.end_hour != null
+      const requestedEndM = requestedEndProvided
+        ? Number(req.body.end_hour) * 60 + Number(req.body.end_minute ?? 0)
+        : null
+      const startUnchanged = Boolean(
+        existingSlot && requestedStartM === existingSlot.startM
+      )
+      const endUnchanged = !requestedEndProvided || requestedEndM === existingSlot?.endM
+      // แก้ยอด/ลูกค้า/บริการเดิมโดยไม่ย้ายวัน-เวลา — ต้องไม่ไปคำนวณ end ใหม่ (โดยเฉพาะคิว done)
+      const preserveExistingTimes =
+        !dateChanged &&
+        startUnchanged &&
+        endUnchanged &&
+        !wantsShorten &&
+        optionsUnchanged
+
+      const shouldFinalizeSlot =
+        !preserveExistingTimes &&
+        (hasStartHour || hasBookingDate || optionIds !== null || wantsShorten)
+
       if (shouldFinalizeSlot && wantsShorten) {
         const shortened = await finalizeShortenedBookingSlot(
           client,
@@ -2693,26 +2721,25 @@ router.patch('/bookings/:id', async (req, res) => {
         await assertSlotNotBlocked(client, shopId, effectiveDate, effectiveSlot)
         await assertSlotAvailable(client, shopId, effectiveDate, effectiveSlot, req.params.id, row.staff_id)
       } else if (shouldFinalizeSlot) {
-        slotHours = await getBookingSlotHours(client, shopId)
         const slotBody = {
           start_hour: hasStartHour ? req.body.start_hour : row.start_hour,
-          start_minute: req.body.start_minute ?? row.start_minute ?? 0,
+          start_minute: hasStartHour
+            ? (req.body.start_minute ?? 0)
+            : (row.start_minute ?? 0),
         }
-        if (req.body.end_hour != null) {
+        // คง end เดิมเป็นฐาน — ถ้าไม่ส่งมา (เช่น กดบันทึกจากฟอร์มแก้ยอด) จะได้ไม่ถูกขยายตามสล็อตร้าน
+        if (requestedEndProvided) {
           slotBody.end_hour = req.body.end_hour
           slotBody.end_minute = req.body.end_minute ?? 0
-        } else if (!hasStartHour && row.end_hour != null) {
+        } else if (row.end_hour != null) {
           slotBody.end_hour = row.end_hour
           slotBody.end_minute = row.end_minute ?? 0
         }
 
-        const existingSlot = normalizeSlotInput(row, slotHours)
-        const requestedStartM =
-          Number(slotBody.start_hour) * 60 + Number(slotBody.start_minute ?? 0)
         const keepingSameStart =
           !dateChanged &&
           existingSlot &&
-          requestedStartM === existingSlot.startM &&
+          Number(slotBody.start_hour) * 60 + Number(slotBody.start_minute ?? 0) === existingSlot.startM &&
           (req.body.end_hour == null ||
             (Number(req.body.end_hour) * 60 + Number(req.body.end_minute ?? 0) === existingSlot.endM))
         // คิวทำเสร็จแล้วที่ไม่ได้ย้ายวัน/เวลา — อนุญาตแก้ยอด/ลูกค้า/บริการโดยไม่บังคับว่าช่วงเดิมยังเปิดรับอยู่
@@ -2758,8 +2785,6 @@ router.patch('/bookings/:id', async (req, res) => {
         if (dateChanged || slotChanged) {
           await assertSlotAvailable(client, shopId, effectiveDate, effectiveSlot, req.params.id, row.staff_id)
         }
-      } else {
-        slotHours = await getBookingSlotHours(client, shopId)
       }
 
       const updates = ['total = $1']
