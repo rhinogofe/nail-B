@@ -23,6 +23,40 @@ async function expireGame(pool, shopId) {
   )
 }
 
+async function loadGameBundle(pool, shopId, gameId) {
+  const gameRes = await pool.query(
+    `
+      SELECT id, kind, play_cost, ends_at, status, created_at, drawn_at, winning_number, winning_prize_id
+      FROM prize_games
+      WHERE id = $1 AND shop_id = $2
+      LIMIT 1
+    `,
+    [gameId, shopId]
+  )
+  const game = gameRes.rows[0] || null
+  if (!game) return null
+  const prizeRes = await pool.query(
+    `
+      SELECT id, name, weight, points_reward, quantity, quantity_remaining, sort_order, winning_number
+      FROM prize_items
+      WHERE game_id = $1
+      ORDER BY sort_order ASC
+    `,
+    [game.id]
+  )
+  const playRes = await pool.query(
+    `
+      SELECT p.prize_name, p.points_spent, p.points_won, p.created_at, p.ticket_number, p.lottery_result, u.name AS user_name
+      FROM prize_plays p
+      JOIN users u ON u.id = p.user_id
+      WHERE p.game_id = $1
+      ORDER BY p.created_at DESC
+    `,
+    [game.id]
+  )
+  return { game, prizes: prizeRes.rows, plays: playRes.rows }
+}
+
 router.get('/current', async (req, res) => {
   try {
     const pool = getPool()
@@ -32,39 +66,84 @@ router.get('/current', async (req, res) => {
       `
         SELECT id, kind, play_cost, ends_at, status, created_at, drawn_at, winning_number, winning_prize_id
         FROM prize_games
-        WHERE shop_id = $1
+        WHERE shop_id = $1 AND status = 'active'
         ORDER BY created_at DESC
         LIMIT 1
       `,
       [req.shop.id]
     )
     const game = gameRes.rows[0] || null
-    let prizes = []
-    let plays = []
-    if (game) {
-      const prizeRes = await pool.query(
-        `
-          SELECT id, name, weight, points_reward, quantity, quantity_remaining, sort_order, winning_number
-          FROM prize_items
-          WHERE game_id = $1
-          ORDER BY sort_order ASC
-        `,
-        [game.id]
-      )
-      prizes = prizeRes.rows
-      const playRes = await pool.query(
-        `
-          SELECT p.prize_name, p.points_spent, p.points_won, p.created_at, p.ticket_number, p.lottery_result, u.name AS user_name
-          FROM prize_plays p
-          JOIN users u ON u.id = p.user_id
-          WHERE p.game_id = $1
-          ORDER BY p.created_at DESC
-        `,
-        [game.id]
-      )
-      plays = playRes.rows
+    if (!game) return res.json({ game: null, prizes: [], plays: [] })
+    const bundle = await loadGameBundle(pool, req.shop.id, game.id)
+    res.json(bundle || { game: null, prizes: [], plays: [] })
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message })
+    res.status(500).json({ error: err.message })
+  }
+})
+
+router.get('/games/history', async (req, res) => {
+  try {
+    const pool = getPool()
+    await assertPrizeDrawOn(pool, req.shop.id)
+    await expireGame(pool, req.shop.id)
+    const result = await pool.query(
+      `
+        SELECT
+          g.id, g.kind, g.play_cost, g.ends_at, g.status, g.created_at, g.drawn_at,
+          COUNT(p.id)::int AS play_count
+        FROM prize_games g
+        LEFT JOIN prize_plays p ON p.game_id = g.id
+        WHERE g.shop_id = $1
+          AND g.status IN ('ended', 'cancelled')
+        GROUP BY g.id
+        ORDER BY g.created_at DESC
+        LIMIT 100
+      `,
+      [req.shop.id]
+    )
+    res.json({ games: result.rows })
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message })
+    res.status(500).json({ error: err.message })
+  }
+})
+
+router.get('/games/:id', async (req, res) => {
+  try {
+    const pool = getPool()
+    await assertPrizeDrawOn(pool, req.shop.id)
+    const bundle = await loadGameBundle(pool, req.shop.id, req.params.id)
+    if (!bundle) return res.status(404).json({ error: 'ไม่พบเกม' })
+    res.json(bundle)
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message })
+    res.status(500).json({ error: err.message })
+  }
+})
+
+router.delete('/games/:id', async (req, res) => {
+  try {
+    const pool = getPool()
+    await assertPrizeDrawOn(pool, req.shop.id)
+    const existing = await pool.query(
+      `
+        SELECT id, status
+        FROM prize_games
+        WHERE id = $1 AND shop_id = $2
+      `,
+      [req.params.id, req.shop.id]
+    )
+    const game = existing.rows[0]
+    if (!game) return res.status(404).json({ error: 'ไม่พบเกม' })
+    if (game.status === 'active') {
+      return res.status(400).json({ error: 'เกมที่ยังเปิดอยู่ ยกเลิกก่อนแล้วค่อยลบประวัติ' })
     }
-    res.json({ game, prizes, plays })
+    await pool.query(
+      `DELETE FROM prize_games WHERE id = $1 AND shop_id = $2`,
+      [req.params.id, req.shop.id]
+    )
+    res.json({ success: true, message: 'ลบประวัติเกมแล้ว' })
   } catch (err) {
     if (err.status) return res.status(err.status).json({ error: err.message })
     res.status(500).json({ error: err.message })
