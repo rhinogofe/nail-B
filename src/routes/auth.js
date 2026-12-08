@@ -92,11 +92,17 @@ router.post('/phone-login', async (req, res) => {
     let user = found.rows[0]
 
     if (!user) {
+      const digits = phone.replace(/\D/g, '')
+      if (digits.length !== 10) {
+        return res.status(400).json({
+          error: 'ลูกค้าใหม่ต้องใช้เบอร์โทร 10 หลัก (เช่น 0812345678) · บัญชีเดิมใช้รหัสเดิมได้ตามปกติ',
+        })
+      }
       const created = await pool.query(
         `INSERT INTO users (name, email, avatar_url, provider, provider_id)
          VALUES ($1, $2, $3, $4, $5)
          RETURNING *`,
-        [name, `${phone}@phone.local`, null, 'phone', phone]
+        [name, `${digits}@phone.local`, null, 'phone', digits]
       )
       user = created.rows[0]
     }
