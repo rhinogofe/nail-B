@@ -86,7 +86,12 @@ const {
 } = require('../utils/shopAdmins')
 const { requireChatUserAccess } = require('../utils/chatAccess')
 const { emitBookingChanged, emitShopLive, attachShopEventStream } = require('../utils/bookingEvents')
-const { createChatMessage, buildLatestMessagesQuery } = require('../utils/chatMessages')
+const {
+  createChatMessage,
+  buildLatestMessagesQuery,
+  buildMessagesAfterQuery,
+  parseChatAfterCursor,
+} = require('../utils/chatMessages')
 const {
   ensureSystemChatUser,
   isSystemChatUser,
@@ -2700,17 +2705,32 @@ router.patch('/bookings/:id', async (req, res) => {
           slotBody.end_hour = row.end_hour
           slotBody.end_minute = row.end_minute ?? 0
         }
-        const slotError = await validateBookingSlot(
-          client,
-          shopId,
-          effectiveDate,
-          slotBody,
-          slotHours,
-          req.params.id,
-          row.staff_id
-        )
-        if (slotError) {
-          throw { status: 400, message: slotError }
+
+        const existingSlot = normalizeSlotInput(row, slotHours)
+        const requestedStartM =
+          Number(slotBody.start_hour) * 60 + Number(slotBody.start_minute ?? 0)
+        const keepingSameStart =
+          !dateChanged &&
+          existingSlot &&
+          requestedStartM === existingSlot.startM &&
+          (req.body.end_hour == null ||
+            (Number(req.body.end_hour) * 60 + Number(req.body.end_minute ?? 0) === existingSlot.endM))
+        // คิวทำเสร็จแล้วที่ไม่ได้ย้ายวัน/เวลา — อนุญาตแก้ยอด/ลูกค้า/บริการโดยไม่บังคับว่าช่วงเดิมยังเปิดรับอยู่
+        const relaxHoursForDone = row.status === 'done' && keepingSameStart
+
+        if (!relaxHoursForDone) {
+          const slotError = await validateBookingSlot(
+            client,
+            shopId,
+            effectiveDate,
+            slotBody,
+            slotHours,
+            req.params.id,
+            row.staff_id
+          )
+          if (slotError) {
+            throw { status: 400, message: slotError }
+          }
         }
 
         const finalized = await finalizeBookingSlotWithServices(
@@ -2728,12 +2748,13 @@ router.patch('/bookings/:id', async (req, res) => {
         effectiveSlot = finalized.slot
         slotHours = finalized.slotHours
 
-        const existingSlot = normalizeSlotInput(row, slotHours)
         const slotChanged = !existingSlot
           || effectiveSlot.startM !== existingSlot.startM
           || effectiveSlot.endM !== existingSlot.endM
 
-        await assertSlotNotBlocked(client, shopId, effectiveDate, effectiveSlot)
+        if (!relaxHoursForDone || slotChanged) {
+          await assertSlotNotBlocked(client, shopId, effectiveDate, effectiveSlot)
+        }
         if (dateChanged || slotChanged) {
           await assertSlotAvailable(client, shopId, effectiveDate, effectiveSlot, req.params.id, row.staff_id)
         }
@@ -4430,6 +4451,7 @@ router.get('/chat/notifications', async (req, res) => {
 
 router.get('/chat/conversations/:userId/messages', async (req, res) => {
   try {
+    const { afterDate } = parseChatAfterCursor(req.query.after)
     const pool = getPool()
     const shopId = req.shop.id
     const userId = req.params.userId
@@ -4439,14 +4461,24 @@ router.get('/chat/conversations/:userId/messages', async (req, res) => {
     const systemThread = await isSystemChatUser(pool, shopId, userId)
 
     if (systemThread) {
-      const messagesRes = await pool.query(
-        buildLatestMessagesQuery({
-          whereClause: `shop_id = $1 AND user_id = $2`,
-          extraSelect: 'ru.name AS related_user_name',
-          extraJoin: 'LEFT JOIN users ru ON ru.id = cm.related_user_id',
-        }),
-        [shopId, userId]
-      )
+      const messagesRes = afterDate
+        ? await pool.query(
+            buildMessagesAfterQuery({
+              whereClause: `cm.shop_id = $1 AND cm.user_id = $2`,
+              afterParamIndex: 3,
+              extraSelect: 'ru.name AS related_user_name',
+              extraJoin: 'LEFT JOIN users ru ON ru.id = cm.related_user_id',
+            }),
+            [shopId, userId, afterDate.toISOString()]
+          )
+        : await pool.query(
+            buildLatestMessagesQuery({
+              whereClause: `shop_id = $1 AND user_id = $2`,
+              extraSelect: 'ru.name AS related_user_name',
+              extraJoin: 'LEFT JOIN users ru ON ru.id = cm.related_user_id',
+            }),
+            [shopId, userId]
+          )
       await pool.query(
         `
           UPDATE chat_messages
@@ -4475,12 +4507,20 @@ router.get('/chat/conversations/:userId/messages', async (req, res) => {
       return res.status(404).json({ error: 'ไม่พบผู้ใช้' })
     }
 
-    const messagesRes = await pool.query(
-      buildLatestMessagesQuery({
-        whereClause: `shop_id = $1 AND user_id = $2 AND sender_role != 'system'`,
-      }),
-      [shopId, userId]
-    )
+    const messagesRes = afterDate
+      ? await pool.query(
+          buildMessagesAfterQuery({
+            whereClause: `cm.shop_id = $1 AND cm.user_id = $2 AND cm.sender_role != 'system'`,
+            afterParamIndex: 3,
+          }),
+          [shopId, userId, afterDate.toISOString()]
+        )
+      : await pool.query(
+          buildLatestMessagesQuery({
+            whereClause: `shop_id = $1 AND user_id = $2 AND sender_role != 'system'`,
+          }),
+          [shopId, userId]
+        )
 
     await pool.query(
       `

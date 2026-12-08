@@ -60,26 +60,19 @@ router.get('/current', async (req, res) => {
     await assertPrizeDrawOn(pool, req.shop.id)
     const current = await loadActiveGame(pool, req.shop.id)
     const points = await getShopPoints(pool, req.shop.id, req.user.id)
-    const history = current.game?.kind === 'lottery'
+    // ประวัติเฉพาะเกมที่เปิดอยู่ — เปิดรอบใหม่แล้วไม่โชว์รอบเก่า
+    const history = current.game
       ? await pool.query(
         `
           SELECT prize_name, points_spent, points_won, created_at, ticket_number, lottery_result, game_id
           FROM prize_plays
           WHERE shop_id = $1 AND user_id = $2 AND game_id = $3
           ORDER BY created_at DESC
+          LIMIT $4
         `,
-        [req.shop.id, req.user.id, current.game.id]
+        [req.shop.id, req.user.id, current.game.id, current.game.kind === 'lottery' ? 300 : 8]
       )
-      : await pool.query(
-        `
-          SELECT prize_name, points_spent, points_won, created_at, ticket_number, lottery_result, game_id
-          FROM prize_plays
-          WHERE shop_id = $1 AND user_id = $2
-          ORDER BY created_at DESC
-          LIMIT 8
-        `,
-        [req.shop.id, req.user.id]
-      )
+      : { rows: [] }
     const game = current.game
       ? {
         ...current.game,

@@ -59,9 +59,8 @@ router.get('/current', async (req, res) => {
           JOIN users u ON u.id = p.user_id
           WHERE p.game_id = $1
           ORDER BY p.created_at DESC
-          LIMIT $2
         `,
-        [game.id, game.kind === 'lottery' ? 300 : 20]
+        [game.id]
       )
       plays = playRes.rows
     }
@@ -161,6 +160,160 @@ router.post('/games/:id/cancel', async (req, res) => {
   } catch (err) {
     if (err.status) return res.status(err.status).json({ error: err.message })
     res.status(500).json({ error: err.message })
+  }
+})
+
+router.patch('/games/:id', async (req, res) => {
+  const pool = getPool()
+  const client = await pool.connect()
+  try {
+    await assertPrizeDrawOn(pool, req.shop.id)
+    await client.query('BEGIN')
+    const gameRes = await client.query(
+      `
+        SELECT id, kind, play_cost, ends_at, status, drawn_at
+        FROM prize_games
+        WHERE id = $1 AND shop_id = $2
+        FOR UPDATE
+      `,
+      [req.params.id, req.shop.id]
+    )
+    const game = gameRes.rows[0]
+    if (!game || game.status !== 'active') {
+      const err = new Error('ไม่พบเกมที่เปิดอยู่')
+      err.status = 404
+      throw err
+    }
+    if (game.kind === 'lottery' && game.drawn_at) {
+      const err = new Error('ออกรางวัลแล้ว แก้รายการรางวัลไม่ได้')
+      err.status = 400
+      throw err
+    }
+    const input = normalizePrizeGameInput({
+      ...req.body,
+      kind: game.kind,
+    })
+    await client.query(
+      `
+        UPDATE prize_games
+        SET play_cost = $3, ends_at = $4
+        WHERE id = $1 AND shop_id = $2 AND status = 'active'
+      `,
+      [game.id, req.shop.id, input.playCost, input.endsAt.toISOString()]
+    )
+
+    const existingRes = await client.query(
+      `
+        SELECT id, name, weight, points_reward, quantity, quantity_remaining, sort_order, winning_number
+        FROM prize_items
+        WHERE game_id = $1
+        ORDER BY sort_order ASC
+        FOR UPDATE
+      `,
+      [game.id]
+    )
+    const existing = existingRes.rows
+    const incoming = input.prizes
+    const keepIds = new Set()
+
+    for (let index = 0; index < incoming.length; index += 1) {
+      const prize = incoming[index]
+      const prev = existing[index] || null
+      if (prev) {
+        keepIds.add(prev.id)
+        if (game.kind === 'egg') {
+          const awarded = Math.max(0, Number(prev.quantity || 0) - Number(prev.quantity_remaining || 0))
+          if (prize.quantity < awarded) {
+            const err = new Error(`จำนวนของ «${prize.name}» ต้องไม่น้อยกว่าที่แจกไปแล้ว (${awarded})`)
+            err.status = 400
+            throw err
+          }
+          await client.query(
+            `
+              UPDATE prize_items
+              SET name = $2, weight = $3, points_reward = $4, quantity = $5,
+                  quantity_remaining = $6, sort_order = $7
+              WHERE id = $1
+            `,
+            [
+              prev.id,
+              prize.name,
+              prize.weight,
+              prize.points_reward,
+              prize.quantity,
+              prize.quantity - awarded,
+              prize.sort_order,
+            ]
+          )
+        } else {
+          await client.query(
+            `
+              UPDATE prize_items
+              SET name = $2, weight = $3, points_reward = $4, quantity = $5,
+                  quantity_remaining = $6, sort_order = $7
+              WHERE id = $1
+            `,
+            [
+              prev.id,
+              prize.name,
+              prize.weight,
+              prize.points_reward,
+              prize.quantity,
+              prize.quantity,
+              prize.sort_order,
+            ]
+          )
+        }
+      } else {
+        const inserted = await client.query(
+          `
+            INSERT INTO prize_items (
+              game_id, name, weight, points_reward, quantity, quantity_remaining, sort_order
+            )
+            VALUES ($1, $2, $3, $4, $5, $5, $6)
+            RETURNING id
+          `,
+          [game.id, prize.name, prize.weight, prize.points_reward, prize.quantity, prize.sort_order]
+        )
+        keepIds.add(inserted.rows[0].id)
+      }
+    }
+
+    for (const row of existing) {
+      if (keepIds.has(row.id)) continue
+      if (game.kind === 'egg') {
+        const awarded = Math.max(0, Number(row.quantity || 0) - Number(row.quantity_remaining || 0))
+        if (awarded > 0) {
+          const err = new Error(`ลบ «${row.name}» ไม่ได้ เพราะแจกไปแล้ว`)
+          err.status = 400
+          throw err
+        }
+      }
+      if (row.winning_number) {
+        const err = new Error(`ลบ «${row.name}» ไม่ได้ เพราะออกรางวัลแล้ว`)
+        err.status = 400
+        throw err
+      }
+      const used = await client.query(
+        `SELECT 1 FROM prize_plays WHERE prize_item_id = $1 LIMIT 1`,
+        [row.id]
+      )
+      if (used.rows[0]) {
+        const err = new Error(`ลบ «${row.name}» ไม่ได้ เพราะมีประวัติการเล่น`)
+        err.status = 400
+        throw err
+      }
+      await client.query(`DELETE FROM prize_items WHERE id = $1`, [row.id])
+    }
+
+    await client.query('COMMIT')
+    res.json({ success: true, message: 'บันทึกการแก้ไขแล้ว' })
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => null)
+    if (err.status) return res.status(err.status).json({ error: err.message })
+    res.status(500).json({ error: err.message })
+  } finally {
+    client.release()
   }
 })
 

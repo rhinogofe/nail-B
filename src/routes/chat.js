@@ -3,7 +3,12 @@ const auth = require('../middleware/authMiddleware')
 const resolveShop = require('../middleware/resolveShop')
 const { getPool } = require('../db/pool')
 const { canManageShop } = require('../utils/shopAdmins')
-const { createChatMessage, buildLatestMessagesQuery } = require('../utils/chatMessages')
+const {
+  createChatMessage,
+  buildLatestMessagesQuery,
+  buildMessagesAfterQuery,
+  parseChatAfterCursor,
+} = require('../utils/chatMessages')
 const { readChatImageFile, getChatImageCacheMaxAge, MIME_EXT } = require('../utils/chatImages')
 const { pushAfterCustomerChatMessage } = require('../utils/fcmPush')
 
@@ -28,13 +33,23 @@ async function assertImageAccess(pool, shop, user, filename) {
 
 router.get('/messages', async (req, res) => {
   try {
+    const { afterDate } = parseChatAfterCursor(req.query.after)
     const pool = getPool()
-    const result = await pool.query(
-      buildLatestMessagesQuery({
-        whereClause: `shop_id = $1 AND user_id = $2 AND sender_role != 'system'`,
-      }),
-      [req.shop.id, req.user.id]
-    )
+    const params = [req.shop.id, req.user.id]
+    const result = afterDate
+      ? await pool.query(
+          buildMessagesAfterQuery({
+            whereClause: `cm.shop_id = $1 AND cm.user_id = $2 AND cm.sender_role != 'system'`,
+            afterParamIndex: 3,
+          }),
+          [...params, afterDate.toISOString()]
+        )
+      : await pool.query(
+          buildLatestMessagesQuery({
+            whereClause: `shop_id = $1 AND user_id = $2 AND sender_role != 'system'`,
+          }),
+          params
+        )
     await pool.query(
       `
         UPDATE chat_messages
@@ -45,6 +60,7 @@ router.get('/messages', async (req, res) => {
     )
     res.json(result.rows)
   } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message })
     res.status(500).json({ error: err.message })
   }
 })

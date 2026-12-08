@@ -74,9 +74,37 @@ function buildLatestMessagesQuery({ whereClause, extraSelect = '', extraJoin = '
   `
 }
 
+/** Messages newer than a cursor, oldest-first (incremental poll). */
+function buildMessagesAfterQuery({ whereClause, afterParamIndex, extraSelect = '', extraJoin = '' }) {
+  const selectExtra = extraSelect ? `, ${extraSelect}` : ''
+  return `
+    SELECT ${MESSAGE_FIELDS_CM}${selectExtra}
+    FROM chat_messages cm
+    ${extraJoin}
+    WHERE ${whereClause}
+      AND cm.created_at > $${afterParamIndex}
+    ORDER BY cm.created_at ASC
+    LIMIT ${CHAT_MESSAGE_LOAD_LIMIT}
+  `
+}
+
+function parseChatAfterCursor(raw) {
+  if (raw == null || raw === '') return { afterDate: null }
+  const afterDate = new Date(raw)
+  if (Number.isNaN(afterDate.getTime())) {
+    const err = new Error('after ไม่ถูกต้อง')
+    err.status = 400
+    throw err
+  }
+  return { afterDate }
+}
+
 module.exports = {
   createChatMessage,
   CHAT_MESSAGE_LOAD_LIMIT,
   MESSAGE_FIELDS,
+  MESSAGE_FIELDS_CM,
   buildLatestMessagesQuery,
+  buildMessagesAfterQuery,
+  parseChatAfterCursor,
 }
