@@ -44,7 +44,8 @@ async function loadActiveGame(pool, shopId) {
   if (!game) return { game: null, prizes: [] }
   const prizes = await pool.query(
     `
-      SELECT id, name, weight, points_reward, quantity, quantity_remaining, sort_order, winning_number
+      SELECT id, name, weight, points_reward, quantity, quantity_remaining, sort_order, winning_number,
+             reward_type, coupon_discount_percent
       FROM prize_items
       WHERE game_id = $1
       ORDER BY sort_order ASC, name ASC
@@ -64,7 +65,8 @@ router.get('/current', async (req, res) => {
     const history = current.game
       ? await pool.query(
         `
-          SELECT prize_name, points_spent, points_won, created_at, ticket_number, lottery_result, game_id
+          SELECT prize_name, points_spent, points_won, created_at, ticket_number, lottery_result, game_id,
+                 reward_type, coupon_code, coupon_discount_percent, coupon_expires_at
           FROM prize_plays
           WHERE shop_id = $1 AND user_id = $2 AND game_id = $3
           ORDER BY created_at DESC

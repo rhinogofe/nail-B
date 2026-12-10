@@ -792,11 +792,19 @@ async function ensureSchema() {
     ALTER TABLE prize_items ADD COLUMN IF NOT EXISTS quantity INT;
     ALTER TABLE prize_items ADD COLUMN IF NOT EXISTS quantity_remaining INT;
     ALTER TABLE prize_items ADD COLUMN IF NOT EXISTS winning_number TEXT;
+    ALTER TABLE prize_items ADD COLUMN IF NOT EXISTS reward_type TEXT;
+    ALTER TABLE prize_items ADD COLUMN IF NOT EXISTS coupon_discount_percent INT;
     ALTER TABLE prize_games ADD COLUMN IF NOT EXISTS winning_number TEXT;
     ALTER TABLE prize_games ADD COLUMN IF NOT EXISTS drawn_at TIMESTAMPTZ;
     ALTER TABLE prize_games ADD COLUMN IF NOT EXISTS winning_prize_id UUID;
     ALTER TABLE prize_plays ADD COLUMN IF NOT EXISTS ticket_number TEXT;
     ALTER TABLE prize_plays ADD COLUMN IF NOT EXISTS lottery_result TEXT;
+    ALTER TABLE prize_plays ADD COLUMN IF NOT EXISTS reward_type TEXT;
+    ALTER TABLE prize_plays ADD COLUMN IF NOT EXISTS coupon_code TEXT;
+    ALTER TABLE prize_plays ADD COLUMN IF NOT EXISTS coupon_discount_percent INT;
+    ALTER TABLE prize_plays ADD COLUMN IF NOT EXISTS coupon_expires_at TIMESTAMPTZ;
+    UPDATE prize_items SET reward_type = 'points' WHERE reward_type IS NULL;
+    UPDATE prize_plays SET reward_type = 'points' WHERE reward_type IS NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS ux_prize_plays_game_ticket
       ON prize_plays (game_id, ticket_number)
       WHERE ticket_number IS NOT NULL;

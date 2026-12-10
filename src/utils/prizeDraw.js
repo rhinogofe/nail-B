@@ -1,5 +1,8 @@
+const crypto = require('crypto')
+
 const KINDS = ['wheel', 'egg', 'lottery', 'slot']
 const SLOT_BETS = [10, 50, 100]
+const REWARD_TYPES = ['points', 'coupon']
 
 const SLOT_SYMBOLS = [
   { id: 'seven', emoji: '7', name: 'เซเว่น', multiplier: 50 },
@@ -14,6 +17,59 @@ function httpError(message, status) {
   const err = new Error(message)
   err.status = status
   return err
+}
+
+function generateCouponCode(length = 10) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+  const bytes = crypto.randomBytes(length)
+  let code = ''
+  for (let i = 0; i < length; i += 1) {
+    code += chars[bytes[i] % chars.length]
+  }
+  return code
+}
+
+async function generateUniqueCouponCode(client) {
+  for (let i = 0; i < 10; i += 1) {
+    const code = generateCouponCode(10)
+    const found = await client.query(
+      `SELECT id FROM coupons WHERE coupon_code = $1 LIMIT 1`,
+      [code]
+    )
+    if (!found.rows[0]) return code
+  }
+  throw httpError('ไม่สามารถสร้างคูปองรางวัลได้ กรุณาลองใหม่', 500)
+}
+
+/** คูปองจากรางวัลหมดอายุตามวันสิ้นสุดเกม */
+async function issuePrizeCoupon(client, {
+  shopId,
+  userId,
+  prizeName,
+  discountPercent,
+  expiresAt,
+}) {
+  const discount = Math.round(Number(discountPercent))
+  if (!Number.isInteger(discount) || discount < 1 || discount > 100) {
+    throw httpError('ส่วนลดคูปองรางวัลไม่ถูกต้อง', 400)
+  }
+  const ends = expiresAt ? new Date(expiresAt) : null
+  if (!ends || Number.isNaN(ends.getTime())) {
+    throw httpError('วันหมดอายุคูปองรางวัลไม่ถูกต้อง', 400)
+  }
+  const code = await generateUniqueCouponCode(client)
+  const created = await client.query(
+    `
+      INSERT INTO coupons (
+        user_id, shop_id, coupon_code, discount_percent, required_points,
+        offer_id, offer_name, expires_at
+      )
+      VALUES ($1, $2, $3, $4, 0, NULL, $5, $6)
+      RETURNING id, coupon_code, discount_percent, offer_name, expires_at
+    `,
+    [userId, shopId, code, discount, prizeName || 'คูปองจากสุ่มรางวัล', ends.toISOString()]
+  )
+  return created.rows[0]
 }
 
 function normalizePrizeGameInput(body = {}) {
@@ -45,6 +101,8 @@ function normalizePrizeGameInput(body = {}) {
         weight,
         points_reward: multiplier,
         quantity: null,
+        reward_type: 'points',
+        coupon_discount_percent: null,
         sort_order: index,
       }
     })
@@ -62,26 +120,46 @@ function normalizePrizeGameInput(body = {}) {
   const prizes = rawPrizes.map((item, index) => {
     const name = String(item?.name || '').trim() || (isLottery ? `รางวัลที่ ${index + 1}` : '')
     const weight = Math.round(Number(item?.weight))
-    const pointsReward = Math.round(Number(item?.points_reward || 0))
+    const rewardType = REWARD_TYPES.includes(String(item?.reward_type || '').toLowerCase())
+      ? String(item.reward_type).toLowerCase()
+      : 'points'
     const quantity = limited ? Math.round(Number(item?.quantity)) : null
     if (!name || name.length > 40) throw httpError('ชื่อรางวัลต้องไม่เกิน 40 ตัวอักษร', 400)
     if (!isLottery && (!Number.isInteger(weight) || weight < 1 || weight > 100)) {
       throw httpError('โอกาสออกต้องเป็นจำนวนเต็ม 1 ถึง 100', 400)
     }
+    if (limited && (!Number.isInteger(quantity) || quantity < 1)) {
+      throw httpError('จำนวนรางวัลต้องเป็นจำนวนเต็มตั้งแต่ 1', 400)
+    }
+    if (rewardType === 'coupon') {
+      const discount = Math.round(Number(item?.coupon_discount_percent ?? item?.points_reward))
+      if (!Number.isInteger(discount) || discount < 1 || discount > 100) {
+        throw httpError('คูปองรางวัลต้องระบุส่วนลด 1 ถึง 100%', 400)
+      }
+      return {
+        name,
+        weight: isLottery ? 1 : weight,
+        points_reward: 0,
+        quantity: isLottery ? 1 : quantity,
+        reward_type: 'coupon',
+        coupon_discount_percent: discount,
+        sort_order: index,
+      }
+    }
+    const pointsReward = Math.round(Number(item?.points_reward || 0))
     if (isLottery && (!Number.isInteger(pointsReward) || pointsReward < 1)) {
-      throw httpError('ใส่แต้มรางวัลอย่างน้อย 1 ก่อนเปิดขาย', 400)
+      throw httpError('ใส่แต้มรางวัลอย่างน้อย 1 หรือเลือกเป็นคูปอง', 400)
     }
     if (!Number.isInteger(pointsReward) || pointsReward < 0) {
       throw httpError('แต้มรางวัลต้องไม่ติดลบ', 400)
-    }
-    if (limited && (!Number.isInteger(quantity) || quantity < 1)) {
-      throw httpError('จำนวนรางวัลต้องเป็นจำนวนเต็มตั้งแต่ 1', 400)
     }
     return {
       name,
       weight: isLottery ? 1 : weight,
       points_reward: pointsReward,
       quantity: isLottery ? 1 : quantity,
+      reward_type: 'points',
+      coupon_discount_percent: null,
       sort_order: index,
     }
   })
@@ -134,6 +212,10 @@ function toCustomerPrizes(rows, { revealWinningNumber = false } = {}) {
     points_reward: Number(item.points_reward) || 0,
     quantity: item.quantity ?? null,
     quantity_remaining: item.quantity_remaining ?? null,
+    reward_type: item.reward_type === 'coupon' ? 'coupon' : 'points',
+    coupon_discount_percent: item.coupon_discount_percent != null
+      ? Number(item.coupon_discount_percent)
+      : null,
     sort_order: item.sort_order,
     winning_number: revealWinningNumber ? item.winning_number : null,
   }))
@@ -256,7 +338,7 @@ async function issueLotteryTicket(client, { shopId, userId, game, random = Math.
 async function drawLottery(client, { shopId, gameId, prizeId, number, random = Math.random }) {
   const locked = await client.query(
     `
-      SELECT id, kind, status, drawn_at
+      SELECT id, kind, status, drawn_at, ends_at
       FROM prize_games
       WHERE id = $1 AND shop_id = $2
       FOR UPDATE
@@ -269,7 +351,7 @@ async function drawLottery(client, { shopId, gameId, prizeId, number, random = M
   if (game.drawn_at) throw httpError('ออกรางวัลไปแล้ว', 400)
   const prizes = await client.query(
     `
-      SELECT id, name, points_reward, winning_number
+      SELECT id, name, points_reward, winning_number, reward_type, coupon_discount_percent
       FROM prize_items
       WHERE game_id = $1
       ORDER BY sort_order ASC, name ASC
@@ -279,6 +361,11 @@ async function drawLottery(client, { shopId, gameId, prizeId, number, random = M
   const prize = prizes.rows.find((item) => String(item.id) === String(prizeId || ''))
   if (!prize) throw httpError('เลือกรางวัลที่จะออก', 400)
   if (prize.winning_number) throw httpError('รางวัลนี้ออกเลขแล้ว', 400)
+  const rewardType = prize.reward_type === 'coupon' ? 'coupon' : 'points'
+  const pointsWon = rewardType === 'coupon' ? 0 : (Number(prize.points_reward) || 0)
+  const couponDiscount = rewardType === 'coupon'
+    ? Math.round(Number(prize.coupon_discount_percent) || 0)
+    : null
   const used = new Set(prizes.rows.map((item) => item.winning_number).filter(Boolean))
   let winning = number == null || number === '' ? '' : normalizeDrawNumber(number)
   if (winning && used.has(winning)) throw httpError('เลขนี้ใช้กับรางวัลอื่นแล้ว', 400)
@@ -312,11 +399,11 @@ async function drawLottery(client, { shopId, gameId, prizeId, number, random = M
   const winners = await client.query(
     `
       UPDATE prize_plays
-      SET lottery_result = 'won', prize_item_id = $1, prize_name = $2, points_won = $3
-      WHERE game_id = $4 AND ticket_number = $5 AND lottery_result IS DISTINCT FROM 'won'
-      RETURNING user_id, points_won
+      SET lottery_result = 'won', prize_item_id = $1, prize_name = $2, points_won = $3, reward_type = $4
+      WHERE game_id = $5 AND ticket_number = $6 AND lottery_result IS DISTINCT FROM 'won'
+      RETURNING id, user_id, points_won
     `,
-    [prize.id, prize.name, Number(prize.points_reward) || 0, game.id, winning]
+    [prize.id, prize.name, pointsWon, rewardType, game.id, winning]
   )
   const stillOpen = prizes.rows.some((item) => item.id !== prize.id && !item.winning_number)
   if (!stillOpen) {
@@ -339,6 +426,24 @@ async function drawLottery(client, { shopId, gameId, prizeId, number, random = M
   }
   const { addShopPoints } = require('./shopPoints')
   for (const row of winners.rows) {
+    if (rewardType === 'coupon') {
+      const coupon = await issuePrizeCoupon(client, {
+        shopId,
+        userId: row.user_id,
+        prizeName: prize.name,
+        discountPercent: couponDiscount,
+        expiresAt: game.ends_at,
+      })
+      await client.query(
+        `
+          UPDATE prize_plays
+          SET coupon_code = $2, coupon_discount_percent = $3, coupon_expires_at = $4
+          WHERE id = $1
+        `,
+        [row.id, coupon.coupon_code, Number(coupon.discount_percent), coupon.expires_at]
+      )
+      continue
+    }
     const won = Number(row.points_won) || 0
     if (won > 0) {
       await addShopPoints(client, shopId, row.user_id, won)
@@ -350,7 +455,13 @@ async function drawLottery(client, { shopId, gameId, prizeId, number, random = M
   }
   return {
     winning_number: winning,
-    prize: { id: prize.id, name: prize.name, points_reward: Number(prize.points_reward) || 0 },
+    prize: {
+      id: prize.id,
+      name: prize.name,
+      points_reward: pointsWon,
+      reward_type: rewardType,
+      coupon_discount_percent: couponDiscount,
+    },
     winner_count: winners.rows.length,
     drawn: !stillOpen,
   }
@@ -435,7 +546,8 @@ async function playPrizeDraw(client, { shopId, userId, game, prizes, random, bet
   if (limited) {
     const stock = await client.query(
       `
-        SELECT id, name, weight, points_reward, quantity, quantity_remaining, sort_order
+        SELECT id, name, weight, points_reward, quantity, quantity_remaining, sort_order,
+               reward_type, coupon_discount_percent
         FROM prize_items
         WHERE game_id = $1
         ORDER BY sort_order ASC, name ASC
@@ -469,18 +581,44 @@ async function playPrizeDraw(client, { shopId, userId, game, prizes, random, bet
     if (!taken.rows[0]) awarded = null
   }
   const prize = awarded
-  const won = Number(prize?.points_reward) || 0
+  const rewardType = prize?.reward_type === 'coupon' ? 'coupon' : 'points'
   const prizeName = prize?.name || 'ไม่ได้รางวัล'
+  let won = 0
+  let couponInfo = null
   let pointsLeft = spent
-  if (won > 0) pointsLeft = await addShopPoints(client, shopId, userId, won)
+  if (prize && rewardType === 'coupon') {
+    couponInfo = await issuePrizeCoupon(client, {
+      shopId,
+      userId,
+      prizeName,
+      discountPercent: prize.coupon_discount_percent,
+      expiresAt: current.ends_at,
+    })
+  } else {
+    won = Number(prize?.points_reward) || 0
+    if (won > 0) pointsLeft = await addShopPoints(client, shopId, userId, won)
+  }
   await client.query(
     `
       INSERT INTO prize_plays (
-        shop_id, game_id, user_id, prize_item_id, prize_name, points_spent, points_won
+        shop_id, game_id, user_id, prize_item_id, prize_name, points_spent, points_won,
+        reward_type, coupon_code, coupon_discount_percent, coupon_expires_at
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
     `,
-    [shopId, game.id, userId, prize?.id || null, prizeName, cost, won]
+    [
+      shopId,
+      game.id,
+      userId,
+      prize?.id || null,
+      prizeName,
+      cost,
+      won,
+      prize ? rewardType : 'points',
+      couponInfo?.coupon_code || null,
+      couponInfo ? Number(couponInfo.discount_percent) : null,
+      couponInfo?.expires_at || null,
+    ]
   )
   await client.query(
     `
@@ -491,7 +629,8 @@ async function playPrizeDraw(client, { shopId, userId, game, prizes, random, bet
   )
   const fresh = await client.query(
     `
-      SELECT id, name, weight, points_reward, quantity, quantity_remaining, sort_order
+      SELECT id, name, weight, points_reward, quantity, quantity_remaining, sort_order,
+             reward_type, coupon_discount_percent
       FROM prize_items
       WHERE game_id = $1
       ORDER BY sort_order ASC, name ASC
@@ -499,9 +638,21 @@ async function playPrizeDraw(client, { shopId, userId, game, prizes, random, bet
     [game.id]
   )
   return {
-    prize: { id: prize?.id || null, name: prizeName, points_reward: won },
+    prize: {
+      id: prize?.id || null,
+      name: prizeName,
+      points_reward: won,
+      reward_type: prize ? rewardType : 'points',
+      coupon_discount_percent: couponInfo ? Number(couponInfo.discount_percent) : null,
+      coupon_code: couponInfo?.coupon_code || null,
+      coupon_expires_at: couponInfo?.expires_at || null,
+    },
     points_spent: cost,
     points_won: won,
+    reward_type: prize ? rewardType : 'points',
+    coupon_code: couponInfo?.coupon_code || null,
+    coupon_discount_percent: couponInfo ? Number(couponInfo.discount_percent) : null,
+    coupon_expires_at: couponInfo?.expires_at || null,
     points_balance: pointsLeft,
     prizes: toCustomerPrizes(fresh.rows),
   }

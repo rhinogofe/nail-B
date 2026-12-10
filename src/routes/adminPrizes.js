@@ -37,7 +37,8 @@ async function loadGameBundle(pool, shopId, gameId) {
   if (!game) return null
   const prizeRes = await pool.query(
     `
-      SELECT id, name, weight, points_reward, quantity, quantity_remaining, sort_order, winning_number
+      SELECT id, name, weight, points_reward, quantity, quantity_remaining, sort_order, winning_number,
+             reward_type, coupon_discount_percent
       FROM prize_items
       WHERE game_id = $1
       ORDER BY sort_order ASC
@@ -46,7 +47,8 @@ async function loadGameBundle(pool, shopId, gameId) {
   )
   const playRes = await pool.query(
     `
-      SELECT p.prize_name, p.points_spent, p.points_won, p.created_at, p.ticket_number, p.lottery_result, u.name AS user_name
+      SELECT p.prize_name, p.points_spent, p.points_won, p.created_at, p.ticket_number, p.lottery_result,
+             p.reward_type, p.coupon_code, p.coupon_discount_percent, p.coupon_expires_at, u.name AS user_name
       FROM prize_plays p
       JOIN users u ON u.id = p.user_id
       WHERE p.game_id = $1
@@ -186,11 +188,21 @@ router.post('/games', async (req, res) => {
       await client.query(
         `
           INSERT INTO prize_items (
-            game_id, name, weight, points_reward, quantity, quantity_remaining, sort_order
+            game_id, name, weight, points_reward, quantity, quantity_remaining, sort_order,
+            reward_type, coupon_discount_percent
           )
-          VALUES ($1, $2, $3, $4, $5, $5, $6)
+          VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8)
         `,
-        [game.rows[0].id, prize.name, prize.weight, prize.points_reward, prize.quantity, prize.sort_order]
+        [
+          game.rows[0].id,
+          prize.name,
+          prize.weight,
+          prize.points_reward,
+          prize.quantity,
+          prize.sort_order,
+          prize.reward_type || 'points',
+          prize.coupon_discount_percent,
+        ]
       )
     }
     await client.query('COMMIT')
@@ -283,7 +295,8 @@ router.patch('/games/:id', async (req, res) => {
 
     const existingRes = await client.query(
       `
-        SELECT id, name, weight, points_reward, quantity, quantity_remaining, sort_order, winning_number
+        SELECT id, name, weight, points_reward, quantity, quantity_remaining, sort_order, winning_number,
+               reward_type, coupon_discount_percent
         FROM prize_items
         WHERE game_id = $1
         ORDER BY sort_order ASC
@@ -311,7 +324,8 @@ router.patch('/games/:id', async (req, res) => {
             `
               UPDATE prize_items
               SET name = $2, weight = $3, points_reward = $4, quantity = $5,
-                  quantity_remaining = $6, sort_order = $7
+                  quantity_remaining = $6, sort_order = $7,
+                  reward_type = $8, coupon_discount_percent = $9
               WHERE id = $1
             `,
             [
@@ -322,6 +336,8 @@ router.patch('/games/:id', async (req, res) => {
               prize.quantity,
               prize.quantity - awarded,
               prize.sort_order,
+              prize.reward_type || 'points',
+              prize.coupon_discount_percent,
             ]
           )
         } else {
@@ -329,7 +345,8 @@ router.patch('/games/:id', async (req, res) => {
             `
               UPDATE prize_items
               SET name = $2, weight = $3, points_reward = $4, quantity = $5,
-                  quantity_remaining = $6, sort_order = $7
+                  quantity_remaining = $6, sort_order = $7,
+                  reward_type = $8, coupon_discount_percent = $9
               WHERE id = $1
             `,
             [
@@ -340,6 +357,8 @@ router.patch('/games/:id', async (req, res) => {
               prize.quantity,
               prize.quantity,
               prize.sort_order,
+              prize.reward_type || 'points',
+              prize.coupon_discount_percent,
             ]
           )
         }
@@ -347,12 +366,22 @@ router.patch('/games/:id', async (req, res) => {
         const inserted = await client.query(
           `
             INSERT INTO prize_items (
-              game_id, name, weight, points_reward, quantity, quantity_remaining, sort_order
+              game_id, name, weight, points_reward, quantity, quantity_remaining, sort_order,
+              reward_type, coupon_discount_percent
             )
-            VALUES ($1, $2, $3, $4, $5, $5, $6)
+            VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8)
             RETURNING id
           `,
-          [game.id, prize.name, prize.weight, prize.points_reward, prize.quantity, prize.sort_order]
+          [
+            game.id,
+            prize.name,
+            prize.weight,
+            prize.points_reward,
+            prize.quantity,
+            prize.sort_order,
+            prize.reward_type || 'points',
+            prize.coupon_discount_percent,
+          ]
         )
         keepIds.add(inserted.rows[0].id)
       }
