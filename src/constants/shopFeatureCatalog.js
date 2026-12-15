@@ -109,6 +109,12 @@ const SHOP_FEATURE_CATALOG = [
         configNote: 'ตั้งค่า: เวลา & คิว → ความยาวคิว & แสดงผล · UI & ข้อความ → ข้อความจองคิว',
       },
       {
+        key: 'feat_booking_day_strip_status',
+        label: 'สีสถานะวันในแถบจอง (ว่าง/เต็ม)',
+        default: false,
+        configNote: 'เปิดแล้วสาขานั้นใช้ทันที (สีเขียว/แดงที่แถบวัน + โหลดสรุปครั้งเดียว) · ค่าเริ่มต้นปิด',
+      },
+      {
         key: 'feat_outside_push',
         label: 'แจ้งเตือนนอกแอป',
         default: true,

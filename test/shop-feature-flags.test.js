@@ -18,6 +18,7 @@ test('catalog defaults are enabled unless specified', () => {
   assert.equal(catalogDefaultEnabled('feat_booking_site'), true)
   assert.equal(catalogDefaultEnabled('feat_membership'), false)
   assert.equal(catalogDefaultEnabled('feat_prize_draw'), false)
+  assert.equal(catalogDefaultEnabled('feat_booking_day_strip_status'), false)
 })
 
 test('shop can disable booking calendar tab', () => {

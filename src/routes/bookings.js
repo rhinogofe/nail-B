@@ -18,6 +18,10 @@ const { getBookingSlotHours, bookingEndHour, normalizeBookingDisplayMode } = req
 const { normalizeSlotInput, rangesOverlap, bookingRowToMinutes } = require('../utils/bookingSlotTimes')
 const { getUiSettings } = require('../utils/shopUiSettings')
 const { getShopFeatureFlags, getAdminTabOrder, isShopFeatureOn } = require('../utils/shopFeatureFlags')
+const {
+  isBookingDayStripStatusEnabled,
+  computeStripAvailabilityForRange,
+} = require('../utils/bookingStripAvailability')
 const { resolveShopMapEmbedUrlDetailed } = require('../utils/googleMapEmbed')
 const { readUiImageFile, MIME_EXT, isAllowedKind } = require('../utils/shopUiImages')
 const { getShopSetting } = require('../utils/shopSettings')
@@ -488,6 +492,28 @@ router.get('/day-hours', auth, async (req, res) => {
     res.json(rows)
   } catch (err) {
     res.status(500).json({ error: err.message })
+  }
+})
+
+/** สรุปสถานะวันในแถบจอง (ว่าง/เต็ม) — เปิดเมื่อแอดมินหลัก + สาขาเปิดฟังก์ชัน */
+router.get('/strip-availability', auth, async (req, res) => {
+  const from = String(req.query.from || '')
+  const to = String(req.query.to || '')
+  const staffId = req.query.staff_id || null
+  try {
+    const pool = getPool()
+    const enabled = await isBookingDayStripStatusEnabled(pool, req.shop.id)
+    if (!enabled) {
+      return res.status(403).json({ error: 'ฟังก์ชันสีสถานะวันในแถบจองปิดอยู่' })
+    }
+    const days = await computeStripAvailabilityForRange(pool, req.shop.id, {
+      from,
+      to,
+      staffId,
+    })
+    res.json({ days })
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message })
   }
 })
 
