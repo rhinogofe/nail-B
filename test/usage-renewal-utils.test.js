@@ -48,6 +48,17 @@ test('priceForTierMonths uses monthly rate from settings', () => {
   assert.equal(priceForTierMonths(settings, 'no_line', 3), 447)
 })
 
+test('priceForTierMonths uses custom month prices when enabled', () => {
+  const settings = {
+    tier_custom_prices_enabled: true,
+    tier_no_line_enabled: true,
+    tier_prices_no_line: { 3: 400, 12: 1500 },
+  }
+  assert.equal(priceForTierMonths(settings, 'no_line', 3), 400)
+  assert.equal(priceForTierMonths(settings, 'no_line', 12), 1500)
+  assert.equal(priceForTierMonths(settings, 'no_line', 1), 0)
+})
+
 test('disabled renewal tier has no price', () => {
   const settings = {
     price_per_month_no_line: 149,

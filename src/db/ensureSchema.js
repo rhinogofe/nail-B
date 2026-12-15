@@ -546,6 +546,7 @@ async function ensureSchema() {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     CREATE INDEX IF NOT EXISTS ix_staff_shop_id ON staff (shop_id);
+    ALTER TABLE staff ADD COLUMN IF NOT EXISTS is_default BOOLEAN NOT NULL DEFAULT false;
 
     CREATE TABLE IF NOT EXISTS staff_nailoptions (
       staff_id UUID NOT NULL REFERENCES staff(id) ON DELETE CASCADE,

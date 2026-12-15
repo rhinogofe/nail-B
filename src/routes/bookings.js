@@ -249,7 +249,11 @@ router.get('/staff', auth, async (req, res) => {
       return res.json([])
     }
     const staffRes = await pool.query(
-      `SELECT id, name FROM staff WHERE shop_id = $1 AND is_active = true ORDER BY sort_order ASC, created_at ASC`,
+      `
+        SELECT id, name FROM staff
+        WHERE shop_id = $1 AND is_active = true AND is_default = false
+        ORDER BY sort_order ASC, created_at ASC
+      `,
       [shopId]
     )
     const staffIds = staffRes.rows.map((s) => s.id)

@@ -52,8 +52,9 @@ const {
   deleteStoredUiImage,
   isAllowedKind,
 } = require('../utils/shopUiImages')
-const { getCouponSettings, setCouponSettings, awardCompletionPoints } = require('../utils/couponSettings')
-const { overlayShopPoints, setShopPoints } = require('../utils/shopPoints')
+const crypto = require('crypto')
+const { getCouponSettings, setCouponSettings, awardCompletionPoints, listCouponOffers } = require('../utils/couponSettings')
+const { overlayShopPoints, setShopPoints, addShopPoints } = require('../utils/shopPoints')
 const { getLinePushSettings, setLinePushSettings, enrichShopsWithLinePush, DEFAULT_TEMPLATE: LINE_NOTIFY_DEFAULT_TEMPLATE } = require('../utils/linePushSettings')
 const { isCentralLineBotEnabled } = require('../utils/lineBotMode')
 const { notifyShopNewBooking } = require('../utils/bookingLineNotify')
@@ -2358,6 +2359,163 @@ router.post('/settings/ui/upload', async (req, res) => {
     const settings = await setUiSettings(pool, shopId, patch)
     emitShopLive(shopId, 'settings')
     res.json({ success: true, kind, url: saved.url, settings })
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+function generateAdminCouponCode(length = 10) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+  const bytes = crypto.randomBytes(length)
+  let code = ''
+  for (let i = 0; i < length; i += 1) {
+    code += chars[bytes[i] % chars.length]
+  }
+  return code
+}
+
+async function generateUniqueAdminCouponCode(client) {
+  for (let i = 0; i < 10; i += 1) {
+    const code = generateAdminCouponCode(10)
+    const found = await client.query(
+      `SELECT id FROM coupons WHERE coupon_code = $1 LIMIT 1`,
+      [code]
+    )
+    if (!found.rows[0]) return code
+  }
+  const err = new Error('ไม่สามารถสร้างคูปองได้ กรุณาลองใหม่')
+  err.status = 500
+  throw err
+}
+
+async function findUserForShopGrant(pool, shop, userId) {
+  const id = String(userId || '').trim()
+  if (!id) return null
+  if (shop.slug === 'default') {
+    const row = await pool.query(`SELECT id, name FROM users WHERE id = $1 LIMIT 1`, [id])
+    return row.rows[0] || null
+  }
+  const row = await pool.query(
+    `
+      SELECT u.id, u.name
+      FROM users u
+      WHERE u.id = $1
+        AND (
+          EXISTS (SELECT 1 FROM bookings b WHERE b.user_id = u.id AND b.shop_id = $2)
+          OR EXISTS (SELECT 1 FROM shop_user_points p WHERE p.user_id = u.id AND p.shop_id = $2)
+          OR EXISTS (SELECT 1 FROM coupons c WHERE c.user_id = u.id AND c.shop_id = $2)
+          OR EXISTS (SELECT 1 FROM shop_admins sa WHERE sa.user_id = u.id AND sa.shop_id = $2)
+        )
+      LIMIT 1
+    `,
+    [id, shop.id]
+  )
+  return row.rows[0] || null
+}
+
+router.post('/coupons/grant', async (req, res) => {
+  const userId = String(req.body?.user_id || '').trim()
+  if (!userId) return res.status(400).json({ error: 'เลือกลูกค้าที่จะมอบคูปอง' })
+
+  try {
+    const pool = getPool()
+    const shopId = req.shop.id
+    const customer = await findUserForShopGrant(pool, req.shop, userId)
+    if (!customer) {
+      return res.status(404).json({ error: 'ไม่พบลูกค้าในร้านนี้' })
+    }
+
+    const offerId = String(req.body?.offer_id || '').trim()
+    let discountPercent = null
+    let offerName = String(req.body?.offer_name || '').trim() || 'คูปองจากสาขา'
+    let validDays = null
+    let linkedOfferId = null
+
+    if (offerId) {
+      const offers = await listCouponOffers(pool, shopId)
+      const offer = offers.find((item) => String(item.id) === offerId)
+      if (!offer || offer.is_active === false) {
+        return res.status(400).json({ error: 'แบบคูปองไม่ถูกต้องหรือปิดอยู่' })
+      }
+      discountPercent = Number(offer.discount_percent)
+      offerName = offer.name
+      validDays = offer.valid_days == null ? null : Number(offer.valid_days)
+      linkedOfferId = offer.id
+    } else {
+      discountPercent = Math.round(Number(req.body?.discount_percent))
+      if (!Number.isInteger(discountPercent) || discountPercent < 1 || discountPercent > 100) {
+        return res.status(400).json({ error: 'ส่วนลดต้องอยู่ระหว่าง 1 ถึง 100%' })
+      }
+      const rawDays = req.body?.valid_days
+      if (rawDays != null && rawDays !== '') {
+        const days = Math.round(Number(rawDays))
+        if (!Number.isInteger(days) || days < 1) {
+          return res.status(400).json({ error: 'วันหมดอายุต้องเป็นจำนวนเต็มอย่างน้อย 1' })
+        }
+        validDays = days
+      }
+    }
+
+    const coupon = await withTransaction(async (client) => {
+      const code = await generateUniqueAdminCouponCode(client)
+      const created = await client.query(
+        `
+          INSERT INTO coupons (
+            user_id, shop_id, coupon_code, discount_percent, required_points,
+            offer_id, offer_name, expires_at
+          )
+          VALUES (
+            $1, $2, $3, $4, 0, $5, $6,
+            CASE WHEN $7::int IS NULL THEN NULL ELSE NOW() + make_interval(days => $7::int) END
+          )
+          RETURNING id, coupon_code, discount_percent, offer_name, expires_at, created_at
+        `,
+        [customer.id, shopId, code, discountPercent, linkedOfferId, offerName, validDays]
+      )
+      return created.rows[0]
+    })
+
+    res.status(201).json({
+      success: true,
+      message: `มอบคูปอง ${coupon.coupon_code} ให้ ${customer.name} แล้ว`,
+      coupon,
+      user: customer,
+    })
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message })
+    res.status(500).json({ error: err.message })
+  }
+})
+
+router.post('/users/:id/grant-points', async (req, res) => {
+  const delta = Math.round(Number(req.body?.points))
+  if (!Number.isInteger(delta) || delta < 1) {
+    return res.status(400).json({ error: 'จำนวนแต้มต้องเป็นจำนวนเต็มอย่างน้อย 1' })
+  }
+  if (delta > 100000) {
+    return res.status(400).json({ error: 'มอบแต้มได้ไม่เกิน 100,000 ต่อครั้ง' })
+  }
+
+  try {
+    const pool = getPool()
+    const shopId = req.shop.id
+    const customer = await findUserForShopGrant(pool, req.shop, req.params.id)
+    if (!customer) return res.status(404).json({ error: 'ไม่พบลูกค้าในร้านนี้' })
+
+    const totalPoints = await withTransaction(async (client) => {
+      const balance = await addShopPoints(client, shopId, customer.id, delta)
+      await client.query(
+        `INSERT INTO point_logs (user_id, shop_id, points) VALUES ($1, $2, $3)`,
+        [customer.id, shopId, delta]
+      )
+      return balance
+    })
+
+    res.json({
+      success: true,
+      message: `มอบแต้ม +${delta} ให้ ${customer.name} แล้ว (รวม ${totalPoints} แต้ม)`,
+      user: { ...customer, total_points: totalPoints },
+    })
   } catch (err) {
     res.status(500).json({ error: err.message })
   }
@@ -4700,9 +4858,27 @@ router.patch('/settings/booking-slip-retention', async (req, res) => {
 
 // ─── Staff (ช่าง) ────────────────────────────────────────────────────────────
 
+async function setStaffDefaultFlag(pool, shopId, staffId, isDefault) {
+  if (isDefault) {
+    await pool.query(
+      `UPDATE staff SET is_default = false, updated_at = NOW() WHERE shop_id = $1`,
+      [shopId]
+    )
+    await pool.query(
+      `UPDATE staff SET is_default = true, updated_at = NOW() WHERE id = $1 AND shop_id = $2`,
+      [staffId, shopId]
+    )
+    return
+  }
+  await pool.query(
+    `UPDATE staff SET is_default = false, updated_at = NOW() WHERE id = $1 AND shop_id = $2`,
+    [staffId, shopId]
+  )
+}
+
 async function getStaffList(pool, shopId) {
   const staffRes = await pool.query(
-    `SELECT id, name, is_active, sort_order FROM staff WHERE shop_id = $1 ORDER BY sort_order ASC, created_at ASC`,
+    `SELECT id, name, is_active, is_default, sort_order FROM staff WHERE shop_id = $1 ORDER BY sort_order ASC, created_at ASC`,
     [shopId]
   )
   const staffIds = staffRes.rows.map((s) => s.id)
@@ -4749,11 +4925,13 @@ router.post('/staff', async (req, res) => {
     const maxOrder = await pool.query(
       `SELECT COALESCE(MAX(sort_order), 0) + 1 AS next FROM staff WHERE shop_id = $1`, [shopId]
     )
+    const isDefault = req.body?.is_default === true
     const result = await pool.query(
-      `INSERT INTO staff (shop_id, name, is_active, sort_order) VALUES ($1, $2, true, $3) RETURNING id, name, is_active, sort_order`,
-      [shopId, name, maxOrder.rows[0].next]
+      `INSERT INTO staff (shop_id, name, is_active, is_default, sort_order) VALUES ($1, $2, true, $3, $4) RETURNING id, name, is_active, is_default, sort_order`,
+      [shopId, name, isDefault, maxOrder.rows[0].next]
     )
     const staffId = result.rows[0].id
+    if (isDefault) await setStaffDefaultFlag(pool, shopId, staffId, true)
     if (nailoptionIds.length) {
       await pool.query(
         `INSERT INTO staff_nailoptions (staff_id, nailoption_id) SELECT $1, UNNEST($2::uuid[]) ON CONFLICT DO NOTHING`,
@@ -4790,6 +4968,9 @@ router.patch('/staff/:id', async (req, res) => {
         `UPDATE staff SET ${fields.join(', ')} WHERE id = $${params.length - 1} AND shop_id = $${params.length}`,
         params
       )
+    }
+    if (has('is_default')) {
+      await setStaffDefaultFlag(pool, shopId, staffId, req.body.is_default === true)
     }
     if (has('nailoption_ids')) {
       const ids = Array.isArray(req.body.nailoption_ids)

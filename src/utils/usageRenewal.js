@@ -19,6 +19,10 @@ const SETTING_KEYS = {
   bannerDaysBefore: 'renewal_banner_days_before',
   qrInstruction: 'renewal_qr_instruction',
   promptpayAccountName: 'renewal_promptpay_account_name',
+  tierCustomPricesEnabled: 'renewal_tier_custom_prices_enabled',
+  tierPricesNoLine: 'renewal_tier_prices_no_line',
+  tierPricesWithLine: 'renewal_tier_prices_with_line',
+  autoConfirmSlip: 'renewal_auto_confirm_slip',
 }
 
 const DEFAULT_PRICE_NO_LINE = 149
@@ -181,11 +185,25 @@ function pricePerMonthForTier(settings, tier) {
   return parseMonthlyPrice(settings.price_per_month_no_line, DEFAULT_PRICE_NO_LINE)
 }
 
+function tierPricesForTier(settings, tier) {
+  const parsed = parseTier(tier)
+  if (!parsed) return emptyPrices()
+  if (parsed === 'with_line') {
+    return parsePrices(settings.tier_prices_with_line)
+  }
+  return parsePrices(settings.tier_prices_no_line)
+}
+
 function priceForTierMonths(settings, tier, months) {
   if (!isTierEnabled(settings, tier)) return 0
   const m = Math.floor(Number(months))
+  if (!Number.isInteger(m) || m < 1 || m > 12) return 0
+  if (settings.tier_custom_prices_enabled) {
+    const map = tierPricesForTier(settings, tier)
+    return Number(map[String(m)]) || 0
+  }
   const rate = pricePerMonthForTier(settings, tier)
-  if (!rate || !Number.isInteger(m) || m < 1 || m > 12) return 0
+  if (!rate) return 0
   return rate * m
 }
 
@@ -228,6 +246,10 @@ async function getRenewalSettings(poolOrClient) {
       banner_days_before: DEFAULT_BANNER_DAYS_BEFORE,
       qr_instruction: DEFAULT_QR_INSTRUCTION,
       promptpay_account_name: DEFAULT_PROMPTPAY_ACCOUNT_NAME,
+      tier_custom_prices_enabled: false,
+      tier_prices_no_line: emptyPrices(),
+      tier_prices_with_line: emptyPrices(),
+      auto_confirm_slip: false,
     }
   }
 
@@ -243,6 +265,10 @@ async function getRenewalSettings(poolOrClient) {
     [SETTING_KEYS.bannerDaysBefore]: String(DEFAULT_BANNER_DAYS_BEFORE),
     [SETTING_KEYS.qrInstruction]: DEFAULT_QR_INSTRUCTION,
     [SETTING_KEYS.promptpayAccountName]: DEFAULT_PROMPTPAY_ACCOUNT_NAME,
+    [SETTING_KEYS.tierCustomPricesEnabled]: 'false',
+    [SETTING_KEYS.tierPricesNoLine]: JSON.stringify(emptyPrices()),
+    [SETTING_KEYS.tierPricesWithLine]: JSON.stringify(emptyPrices()),
+    [SETTING_KEYS.autoConfirmSlip]: 'false',
   })
 
   const map = await getShopSettings(poolOrClient, defaultShopId, Object.values(SETTING_KEYS))
@@ -264,6 +290,10 @@ async function getRenewalSettings(poolOrClient) {
     qr_instruction:
       String(map[SETTING_KEYS.qrInstruction] || DEFAULT_QR_INSTRUCTION).trim() || DEFAULT_QR_INSTRUCTION,
     promptpay_account_name: String(map[SETTING_KEYS.promptpayAccountName] || '').trim(),
+    tier_custom_prices_enabled: parseEnabledFlag(map[SETTING_KEYS.tierCustomPricesEnabled], false),
+    tier_prices_no_line: parsePrices(map[SETTING_KEYS.tierPricesNoLine]),
+    tier_prices_with_line: parsePrices(map[SETTING_KEYS.tierPricesWithLine]),
+    auto_confirm_slip: parseEnabledFlag(map[SETTING_KEYS.autoConfirmSlip], false),
   }
 }
 
@@ -311,6 +341,18 @@ async function setRenewalSettings(poolOrClient, partial) {
   }
   if (Object.prototype.hasOwnProperty.call(partial, 'promptpay_account_name')) {
     entries[SETTING_KEYS.promptpayAccountName] = String(partial.promptpay_account_name || '').trim()
+  }
+  if (Object.prototype.hasOwnProperty.call(partial, 'tier_custom_prices_enabled')) {
+    entries[SETTING_KEYS.tierCustomPricesEnabled] = partial.tier_custom_prices_enabled === true ? 'true' : 'false'
+  }
+  if (Object.prototype.hasOwnProperty.call(partial, 'tier_prices_no_line')) {
+    entries[SETTING_KEYS.tierPricesNoLine] = JSON.stringify(parsePrices(partial.tier_prices_no_line))
+  }
+  if (Object.prototype.hasOwnProperty.call(partial, 'tier_prices_with_line')) {
+    entries[SETTING_KEYS.tierPricesWithLine] = JSON.stringify(parsePrices(partial.tier_prices_with_line))
+  }
+  if (Object.prototype.hasOwnProperty.call(partial, 'auto_confirm_slip')) {
+    entries[SETTING_KEYS.autoConfirmSlip] = partial.auto_confirm_slip === true ? 'true' : 'false'
   }
 
   if (Object.keys(entries).length) {
@@ -385,6 +427,7 @@ module.exports = {
   tierDisplayName,
   pricePerMonthForTier,
   priceForTierMonths,
+  tierPricesForTier,
   buildTierLabel,
   tierOptionId,
   normalizeOptionsInput,

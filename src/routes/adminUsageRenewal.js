@@ -1,5 +1,5 @@
 const router = require('express').Router()
-const { getPool } = require('../db/pool')
+const { getPool, withTransaction } = require('../db/pool')
 const {
   getRenewalSettings,
   setRenewalSettings,
@@ -119,6 +119,18 @@ router.patch('/settings', async (req, res) => {
     if (Object.prototype.hasOwnProperty.call(body, 'promptpay_account_name')) {
       partial.promptpay_account_name = body.promptpay_account_name
     }
+    if (Object.prototype.hasOwnProperty.call(body, 'tier_custom_prices_enabled')) {
+      partial.tier_custom_prices_enabled = body.tier_custom_prices_enabled === true
+    }
+    if (Object.prototype.hasOwnProperty.call(body, 'tier_prices_no_line')) {
+      partial.tier_prices_no_line = parsePrices(body.tier_prices_no_line)
+    }
+    if (Object.prototype.hasOwnProperty.call(body, 'tier_prices_with_line')) {
+      partial.tier_prices_with_line = parsePrices(body.tier_prices_with_line)
+    }
+    if (Object.prototype.hasOwnProperty.call(body, 'auto_confirm_slip')) {
+      partial.auto_confirm_slip = body.auto_confirm_slip === true
+    }
     const settings = await setRenewalSettings(pool, partial)
     res.json({ success: true, settings })
   } catch (err) {
@@ -222,28 +234,39 @@ router.post('/submissions', async (req, res) => {
     }
 
     const slipFilename = await saveRenewalSlip(parsed.buffer, parsed.ext)
-    const result = await pool.query(
-      `
-        INSERT INTO usage_renewal_submissions (
-          shop_id, months, amount_baht, option_id, option_label, includes_line_push,
-          slip_filename, status, created_by_user_id
-        )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8)
-        RETURNING *
-      `,
-      [
-        req.shop.id,
-        months,
-        amount,
-        storedOptionId,
-        optionLabel,
-        includesLinePush,
-        slipFilename,
-        req.user.id,
-      ]
-    )
-
-    const row = result.rows[0]
+    const autoConfirm = settings.auto_confirm_slip === true
+    const row = await withTransaction(async (client) => {
+      const status = autoConfirm ? 'confirmed' : 'pending'
+      const inserted = await client.query(
+        `
+          INSERT INTO usage_renewal_submissions (
+            shop_id, months, amount_baht, option_id, option_label, includes_line_push,
+            slip_filename, status, created_by_user_id,
+            reviewed_by_user_id, reviewed_at
+          )
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+          RETURNING *
+        `,
+        [
+          req.shop.id,
+          months,
+          amount,
+          storedOptionId,
+          optionLabel,
+          includesLinePush,
+          slipFilename,
+          status,
+          req.user.id,
+          autoConfirm ? req.user.id : null,
+          autoConfirm ? new Date().toISOString() : null,
+        ]
+      )
+      const created = inserted.rows[0]
+      if (autoConfirm) {
+        await applyRenewalConfirm(client, req.shop.id, months, includesLinePush)
+      }
+      return created
+    })
     const withShop = await pool.query(
       `
         SELECT urs.*, s.slug AS shop_slug, s.name AS shop_name
@@ -253,7 +276,11 @@ router.post('/submissions', async (req, res) => {
       `,
       [row.id]
     )
-    res.status(201).json({ success: true, submission: mapSubmissionRow(withShop.rows[0]) })
+    res.status(201).json({
+      success: true,
+      auto_confirmed: autoConfirm,
+      submission: mapSubmissionRow(withShop.rows[0]),
+    })
   } catch (err) {
     res.status(500).json({ error: err.message })
   }
