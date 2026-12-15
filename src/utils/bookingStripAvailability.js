@@ -118,27 +118,21 @@ async function computeStripAvailabilityForRange(poolOrClient, shopId, { from, to
     err.status = 400
     throw err
   }
-  if (countDaysInclusive(fromIso, toIso) > 120) {
-    const err = new Error('ช่วงวันที่ยาวเกินไป (สูงสุด 120 วัน)')
-    err.status = 400
-    throw err
-  }
-
   const today = todayYmdBangkok()
   const advance = await getAdvanceSettings(poolOrClient, shopId)
   const clampFrom = fromIso < today ? today : fromIso
-  const clampTo = toIso > advance.bookUntilDate ? advance.bookUntilDate : toIso
+  let clampTo = toIso > advance.bookUntilDate ? advance.bookUntilDate : toIso
+  if (countDaysInclusive(clampFrom, clampTo) > 180) {
+    const start = parseYmd(clampFrom)
+    start.setDate(start.getDate() + 179)
+    clampTo = toYmd(start)
+  }
   if (clampFrom > clampTo) return {}
 
   await expireUnpaidBookings(poolOrClient, shopId)
 
   const staffFeatureOn = await isShopFeatureOn(poolOrClient, shopId, 'feat_staff')
   const resolvedStaffId = staffFeatureOn && staffId ? String(staffId) : null
-  if (staffFeatureOn && !resolvedStaffId) {
-    const err = new Error('ต้องระบุ staff_id เมื่อร้านเปิดระบบช่าง')
-    err.status = 400
-    throw err
-  }
 
   const bookingParams = [shopId, clampFrom, clampTo]
   let staffBookingSql = ''
