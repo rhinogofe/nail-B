@@ -3,12 +3,12 @@ const assert = require('node:assert/strict')
 const path = require('path')
 const { pathToFileURL } = require('url')
 
-const FE_SLOTS_URL = pathToFileURL(
-  path.join(__dirname, '../../Frontend/src/utils/bookingSlots.js')
+const SLOTS_URL = pathToFileURL(
+  path.join(__dirname, '../src/utils/customerBookingSlots.mjs')
 ).href
 
-test('strip availability uses same visible slot rules as customer UI', async () => {
-  const { buildVisibleBookingSlots, canBookVisibleSlot } = await import(FE_SLOTS_URL)
+test('strip availability uses backend customerBookingSlots module', async () => {
+  const { buildVisibleBookingSlots, canBookVisibleSlot } = await import(SLOTS_URL)
   const params = {
     openHour: 9,
     lastBookingHour: 18,
@@ -23,5 +23,6 @@ test('strip availability uses same visible slot rules as customer UI', async () 
   }
   const slots = buildVisibleBookingSlots(params)
   const hasOpen = slots.some((slot) => canBookVisibleSlot(slot, params))
-  assert.equal(typeof hasOpen, 'boolean')
+  assert.equal(hasOpen, true)
+  assert.ok(slots.length > 0)
 })

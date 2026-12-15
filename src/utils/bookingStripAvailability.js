@@ -10,14 +10,13 @@ const { isShopFeatureOn } = require('./shopFeatureFlags')
 const { expireUnpaidBookings } = require('./unpaidExpire')
 const { getShopSetting } = require('./shopSettings')
 
-const FE_SLOTS_URL = pathToFileURL(
-  path.join(__dirname, '../../../Frontend/src/utils/bookingSlots.js')
-).href
+/** Logic สล็อตเดียวกับลูกค้า — อยู่ใน backend (ไม่พึ่งโฟลเดอร์ Frontend ตอน deploy) */
+const CUSTOMER_SLOTS_URL = pathToFileURL(path.join(__dirname, 'customerBookingSlots.mjs')).href
 
 let slotsModulePromise
 
-async function getFrontendSlotsModule() {
-  if (!slotsModulePromise) slotsModulePromise = import(FE_SLOTS_URL)
+async function getCustomerSlotsModule() {
+  if (!slotsModulePromise) slotsModulePromise = import(CUSTOMER_SLOTS_URL)
   return slotsModulePromise
 }
 
@@ -154,7 +153,7 @@ async function computeStripAvailabilityForRange(poolOrClient, shopId, { from, to
     closuresRes,
     dayHoursRows,
   ] = await Promise.all([
-    getFrontendSlotsModule(),
+    getCustomerSlotsModule(),
     getShopHours(poolOrClient, shopId),
     getBookingSlotHours(poolOrClient, shopId),
     getShopSetting(poolOrClient, shopId, 'booking_display_mode'),
