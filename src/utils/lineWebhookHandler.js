@@ -3,7 +3,7 @@ const { setLinePushSettings, getLinePushSettings } = require('./linePushSettings
 const { isCentralLineBotEnabled, getCentralLineBotCredentials } = require('./lineBotMode')
 const { replyLineMessage } = require('./lineReply')
 
-const { isCreatableShopSlug, normalizeShopSlugParam, SLUG_RE } = require('./shopSlug')
+const { isShopSlugFormat, normalizeShopSlugParam } = require('./shopSlug')
 const { parseCustomerPhoneFromText, buildCustomerBookingsReply } = require('./lineCustomerPhone')
 
 function extractSlugFromMessage(text) {
@@ -13,17 +13,17 @@ function extractSlugFromMessage(text) {
   const urlMatch = trimmed.match(/https?:\/\/[^\s/]+\/([^\s/?#]+)(?:\/|$)/i)
   if (urlMatch) {
     const slug = normalizeShopSlugParam(urlMatch[1])
-    if (isCreatableShopSlug(slug)) return slug
+    if (isShopSlugFormat(slug)) return slug
   }
 
   const pathMatch = trimmed.match(/^\/([^\s/?#]+)(?:\/bookings)?\/?$/i)
   if (pathMatch) {
     const slug = normalizeShopSlugParam(pathMatch[1])
-    if (isCreatableShopSlug(slug)) return slug
+    if (isShopSlugFormat(slug)) return slug
   }
 
   const bare = normalizeShopSlugParam(trimmed)
-  if (isCreatableShopSlug(bare) && SLUG_RE.test(bare)) return bare
+  if (isShopSlugFormat(bare)) return bare
 
   return null
 }
