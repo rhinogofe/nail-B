@@ -7,6 +7,7 @@ const {
   parseBookingEditRequest,
   parseSlotChoice,
   parseServiceChoices,
+  mergeLineBookingOptionIds,
 } = require('../src/utils/lineCustomerBooking')
 
 test('parseBookingMenuRequest', () => {
@@ -29,6 +30,14 @@ test('parseSlotChoice by number', () => {
   ]
   assert.equal(parseSlotChoice('2', offers).key, '2')
   assert.equal(parseSlotChoice('99', offers), null)
+})
+
+test('mergeLineBookingOptionIds adds required', () => {
+  assert.deepEqual(
+    mergeLineBookingOptionIds(['c'], ['a', 'b']).sort(),
+    ['a', 'b', 'c']
+  )
+  assert.deepEqual(mergeLineBookingOptionIds(['a'], ['a', 'b']).sort(), ['a', 'b'])
 })
 
 test('parseServiceChoices by number and name', () => {

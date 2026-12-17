@@ -244,6 +244,30 @@ function isSlotOfferUnavailableError(message) {
   return /ถูกจอง|ปิดรับคิว/.test(String(message || ''))
 }
 
+async function loadRequiredOptionIdsForDate(pool, shopId, bookingDate) {
+  const result = await pool.query(
+    `
+      SELECT id
+      FROM nailoption
+      WHERE shop_id = $1
+        AND is_active = true
+        AND is_required = true
+        AND (show_from_date IS NULL OR show_from_date <= $2)
+        AND (show_to_date IS NULL OR show_to_date >= $2)
+      ORDER BY sort_order ASC, option_name ASC
+    `,
+    [shopId, bookingDate]
+  )
+  return result.rows.map((row) => String(row.id))
+}
+
+function mergeLineBookingOptionIds(pickedIds, requiredIds) {
+  const merged = new Set()
+  for (const id of requiredIds || []) merged.add(String(id))
+  for (const id of pickedIds || []) merged.add(String(id))
+  return [...merged]
+}
+
 async function createLineBookingRecord(pool, shopId, userId, offer, optionIds) {
   await expireUnpaidBookings(pool, shopId)
   const { bookUntilDate } = await getAdvanceSettings(pool, shopId)
@@ -444,7 +468,7 @@ function formatServiceOffersList(offers, slotLabel) {
     title: 'เลือกบริการ — ตอบได้ 2 แบบ',
     exampleLine: 'ชื่อบริการหรือข้อความในบรรทัด เช่น ทำเล็บเจล · ฿500 · 1 ชม.',
     multiHint:
-      'ถ้ามีบริการบังคับหลายรายการ พิมพ์เลขคั่นด้วยจุลภาค เช่น 1, 2',
+      'บริการที่มี (บังคับ) จะถูกรวมในคิวอัตโนมัติ — เลือกอย่างน้อยบริการที่ต้องการ (เลขเดียวหรือหลายเลขคั่นด้วยจุลภาค)',
   })
   if (slotLabel) {
     lines.push(`คิวที่เลือก: ${slotLabel}`, '')
@@ -633,7 +657,9 @@ async function handleLineCustomerBookingMessage(pool, {
       }
     }
 
-    const optionIds = picked.map((p) => p.id)
+    const pickedIds = picked.map((p) => p.id)
+    const requiredIds = await loadRequiredOptionIdsForDate(pool, shopId, slot.booking_date)
+    const optionIds = mergeLineBookingOptionIds(pickedIds, requiredIds)
     const created = await createLineBookingRecord(pool, shopId, session.user_id, slot, optionIds)
     if (created.error) {
       if (isSlotOfferUnavailableError(created.error)) {
@@ -809,6 +835,7 @@ module.exports = {
   parseListChoice,
   parseServiceChoices,
   parseSlotChoice,
+  mergeLineBookingOptionIds,
   isActiveBookingSession,
   handleLineCustomerBookingMessage,
   handleLineBookingSlipImage,
