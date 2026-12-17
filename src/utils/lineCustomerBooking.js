@@ -472,7 +472,7 @@ function formatServiceOffersList(offers, slotLabel) {
     title: 'เลือกบริการ — ตอบได้ 2 แบบ',
     exampleLine: 'ชื่อบริการหรือข้อความในบรรทัด เช่น ทำเล็บเจล · ฿500 · 1 ชม.',
     multiHint:
-      'บริการที่มี (บังคับ) จะถูกรวมในคิวอัตโนมัติ — เลือกอย่างน้อยบริการที่ต้องการ (เลขเดียวหรือหลายเลขคั่นด้วยจุลภาค)',
+      'บริการที่มี (บังคับ) จะถูกรวมในคิวอัตโนมัติ — เลือกอย่างน้อยบริการที่ต้องการ (เลขเดียวหรือหลายเลข 1,2,3)',
   })
   if (slotLabel) {
     lines.push(`คิวที่เลือก: ${slotLabel}`, '')
@@ -742,11 +742,11 @@ async function handleLineBookingSlipImage(pool, {
   )
   const booking = bookingRes.rows[0]
   if (!booking || String(booking.user_id) !== String(slipCtx.expectedUserId)) {
-    return { text: 'ไม่พบคิวสำหรับอัปโหลดสลิป' }
+    return { text: null }
   }
   if (booking.status !== 'awaiting_payment') {
     await clearLineBookingSession(pool, shopId, lineUserId)
-    return { text: 'คิวนี้ไม่อยู่ในสถานะรอชำระเงินแล้ว' }
+    return { text: null }
   }
 
   const existing = await pool.query(
@@ -755,10 +755,10 @@ async function handleLineBookingSlipImage(pool, {
   )
   const prev = existing.rows[0]
   if (prev?.status === 'confirmed') {
-    return { text: 'แอดมินยืนยันการชำระแล้ว' }
+    return { text: null }
   }
   if (prev?.status === 'pending') {
-    return { text: 'มีสลิปรอตรวจอยู่แล้ว — รอแอดมินยืนยัน' }
+    return { text: null }
   }
 
   const slipFilename = LINE_CHAT_SLIP_PLACEHOLDER
@@ -793,10 +793,8 @@ async function handleLineBookingSlipImage(pool, {
   })
   notifyAdminPaymentSlipChat(pool, shopId, booking.id, { lineChatSlip: true }).catch(() => null)
 
-  return {
-    text:
-      'รับแจ้งสลิปแล้ว — รูปอยู่ในแชท LINE นี้\nแอดมินจะตรวจใน LINE แล้วยืนยันคิวให้',
-  }
+  // ไม่ตอบลูกค้าอัตโนมัติ — แอดมินดูสลิปในแชท LINE โดยตรง
+  return { text: null }
 }
 
 module.exports = {
