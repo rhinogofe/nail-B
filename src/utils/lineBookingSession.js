@@ -1,7 +1,39 @@
 const SESSION_TTL_MS = 45 * 60 * 1000
 const SLIP_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
+let sessionSchemaReady = null
+
+async function ensureLineBookingSessionReady(pool) {
+  if (!sessionSchemaReady) {
+    sessionSchemaReady = pool
+      .query(`
+        CREATE TABLE IF NOT EXISTS line_booking_sessions (
+          shop_id UUID NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+          line_user_id TEXT NOT NULL,
+          step TEXT NOT NULL DEFAULT 'idle',
+          customer_name TEXT,
+          phone_digits TEXT,
+          user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+          offered_slots JSONB,
+          last_booking_id UUID REFERENCES bookings(id) ON DELETE SET NULL,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          PRIMARY KEY (shop_id, line_user_id)
+        );
+        CREATE INDEX IF NOT EXISTS ix_line_booking_sessions_updated
+          ON line_booking_sessions (updated_at);
+        ALTER TABLE line_booking_sessions ADD COLUMN IF NOT EXISTS selected_slot JSONB;
+        ALTER TABLE line_booking_sessions ADD COLUMN IF NOT EXISTS offered_services JSONB;
+      `)
+      .catch((err) => {
+        sessionSchemaReady = null
+        throw err
+      })
+  }
+  return sessionSchemaReady
+}
+
 async function getLineBookingSession(pool, shopId, lineUserId) {
+  await ensureLineBookingSessionReady(pool)
   const result = await pool.query(
     `
       SELECT shop_id, line_user_id, step, customer_name, phone_digits, user_id,
@@ -25,6 +57,7 @@ async function getLineBookingSession(pool, shopId, lineUserId) {
 }
 
 async function upsertLineBookingSession(pool, shopId, lineUserId, partial) {
+  await ensureLineBookingSessionReady(pool)
   const existing = await pool.query(
     `SELECT * FROM line_booking_sessions WHERE shop_id = $1 AND line_user_id = $2 LIMIT 1`,
     [shopId, lineUserId]

@@ -349,5 +349,6 @@ module.exports = {
   matchesDynamicSlotStart,
   validateDynamicBookingStart,
   fetchBookingsForDynamicSlots,
+  fetchBlocksForDynamicSlots,
   hasOverlapWithBookings,
 }

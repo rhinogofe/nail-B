@@ -120,12 +120,25 @@ async function handleLineWebhookEvent(event, { shop: shopFromRoute = null } = {}
     const lineUserId = event.source?.type === 'user' ? event.source.userId : null
 
     if (lineUserId) {
-      const bookingResult = await handleLineCustomerBookingMessage(pool, {
-        shopId: shopFromRoute.id,
-        shopName: shopFromRoute.name,
-        lineUserId,
-        text,
-      })
+      let bookingResult
+      try {
+        bookingResult = await handleLineCustomerBookingMessage(pool, {
+          shopId: shopFromRoute.id,
+          shopName: shopFromRoute.name,
+          lineUserId,
+          text,
+        })
+      } catch (err) {
+        console.error(`lineWebhook booking handler error shop=${shopFromRoute.slug}:`, err.message)
+        if (parseBookingMenuRequest(text) && replyToken && accessToken) {
+          await replyLineMessage({
+            channelAccessToken: accessToken,
+            replyToken,
+            text: 'ระบบจองมีปัญหาชั่วคราว กรุณาลองใหม่ในอีกสักครู่ หรือจองผ่านเว็บ',
+          }).catch(() => null)
+        }
+        return
+      }
       if (bookingResult) {
         if (!accessToken) {
           console.error(
