@@ -1803,7 +1803,7 @@ router.get('/settings/line-push', async (req, res) => {
       central_bot_enabled: settings.central_bot_enabled,
       use_own_bot: settings.use_own_bot,
       uses_own_bot: settings.uses_own_bot,
-      can_edit_use_own_bot: Boolean(req.isSuperAdmin && settings.central_bot_enabled && slug !== 'default'),
+      can_edit_use_own_bot: Boolean(req.isSuperAdmin && settings.central_bot_enabled),
       push_to_id: settings.pushToId,
       token_masked: settings.tokenMasked,
       secret_masked: settings.secretMasked,
@@ -1831,8 +1831,8 @@ router.patch('/settings/line-push', async (req, res) => {
       partial.enabled = req.body.enabled
     }
     if (typeof req.body?.use_own_bot === 'boolean') {
-      if (!req.isSuperAdmin || slug === 'default') {
-        return res.status(403).json({ error: 'เฉพาะแอดมินหลักเท่านั้นที่เปิดโหมด Premium (บอทของร้านเอง) ได้' })
+      if (!req.isSuperAdmin) {
+        return res.status(403).json({ error: 'เฉพาะแอดมินหลักเท่านั้นที่เปิดโหมดบอทของร้านเอง (Premium) ได้' })
       }
       if (!isCentralLineBotEnabled()) {
         return res.status(400).json({ error: 'บอทกลางปิดอยู่ — ทุกสาขาใช้บอทของตัวเองอยู่แล้ว' })
@@ -1856,7 +1856,7 @@ router.patch('/settings/line-push', async (req, res) => {
       central_bot_enabled: refreshed.central_bot_enabled,
       use_own_bot: refreshed.use_own_bot,
       uses_own_bot: refreshed.uses_own_bot,
-      can_edit_use_own_bot: Boolean(req.isSuperAdmin && refreshed.central_bot_enabled && slug !== 'default'),
+      can_edit_use_own_bot: Boolean(req.isSuperAdmin && refreshed.central_bot_enabled),
       push_to_id: refreshed.pushToId,
       token_masked: refreshed.tokenMasked,
       secret_masked: refreshed.secretMasked,
