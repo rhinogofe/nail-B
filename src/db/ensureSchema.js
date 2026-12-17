@@ -756,6 +756,19 @@ async function ensureSchema() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     CREATE INDEX IF NOT EXISTS ix_coupon_offers_shop ON coupon_offers (shop_id, is_active, sort_order);
+
+    CREATE TABLE IF NOT EXISTS shop_user_line_links (
+      shop_id UUID NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      line_user_id TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (shop_id, user_id)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS ix_shop_user_line_links_shop_line
+      ON shop_user_line_links (shop_id, line_user_id);
+    CREATE INDEX IF NOT EXISTS ix_shop_user_line_links_user
+      ON shop_user_line_links (shop_id, user_id);
   `)
 
   await pool.query(`

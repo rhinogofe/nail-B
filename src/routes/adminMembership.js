@@ -321,6 +321,72 @@ router.post('/orders/:id/reject', async (req, res) => {
   }
 })
 
+router.get('/usage-summary', async (req, res) => {
+  const { month } = req.query
+  if (!month || !/^\d{4}-\d{2}$/.test(String(month))) {
+    return res.status(400).json({ error: 'month ต้องเป็น YYYY-MM' })
+  }
+
+  try {
+    const pool = getPool()
+    await assertMembershipOn(pool, req.shop.id)
+    const shopId = req.shop.id
+    const [y, m] = String(month).split('-').map(Number)
+    const from = `${month}-01`
+    const lastDay = new Date(y, m, 0).getDate()
+    const to = `${month}-${String(lastDay).padStart(2, '0')}`
+
+    const result = await pool.query(
+      `
+        SELECT
+          to_char(booking_date, 'YYYY-MM-DD') AS date,
+          COUNT(*) FILTER (WHERE paid_via = 'membership_visits')::int AS visit_count,
+          COUNT(*) FILTER (WHERE paid_via = 'membership_credits')::int AS credit_queue_count,
+          COALESCE(SUM(
+            CASE
+              WHEN paid_via = 'membership_credits' THEN
+                GREATEST(
+                  COALESCE(membership_deposit_credits, 0),
+                  COALESCE(total, 0)
+                )
+              ELSE 0
+            END
+          ), 0)::numeric AS credits_used
+        FROM bookings
+        WHERE shop_id = $1
+          AND booking_date BETWEEN $2 AND $3
+          AND status = 'done'
+          AND paid_via IN ('membership_visits', 'membership_credits')
+        GROUP BY booking_date
+        ORDER BY date ASC
+      `,
+      [shopId, from, to]
+    )
+
+    const days = result.rows.map((row) => ({
+      date: row.date,
+      visit_count: Number(row.visit_count) || 0,
+      credit_queue_count: Number(row.credit_queue_count) || 0,
+      credits_used: Number(row.credits_used) || 0,
+    }))
+
+    const month_visit_count = days.reduce((sum, row) => sum + row.visit_count, 0)
+    const month_credit_queue_count = days.reduce((sum, row) => sum + row.credit_queue_count, 0)
+    const month_credits_used = days.reduce((sum, row) => sum + row.credits_used, 0)
+
+    res.json({
+      month: String(month),
+      days,
+      month_visit_count,
+      month_credit_queue_count,
+      month_credits_used,
+    })
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message })
+    res.status(500).json({ error: err.message })
+  }
+})
+
 router.get('/orders/:id/slip', async (req, res) => {
   try {
     const pool = getPool()

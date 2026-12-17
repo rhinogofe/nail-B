@@ -4,6 +4,7 @@ const { isCentralLineBotEnabled, getCentralLineBotCredentials } = require('./lin
 const { replyLineMessage } = require('./lineReply')
 
 const { isCreatableShopSlug, normalizeShopSlugParam, SLUG_RE } = require('./shopSlug')
+const { parseCustomerPhoneFromText, buildCustomerBookingsReply } = require('./lineCustomerPhone')
 
 function extractSlugFromMessage(text) {
   if (!text || typeof text !== 'string') return null
@@ -87,6 +88,28 @@ async function handleLineWebhookEvent(event, { shop: shopFromRoute = null } = {}
 
   if (shopFromRoute) {
     const accessToken = await resolveAccessToken(pool, shopFromRoute.id)
+    const phoneDigits = parseCustomerPhoneFromText(text)
+    const lineUserId = event.source?.type === 'user' ? event.source.userId : null
+
+    if (phoneDigits && lineUserId) {
+      const result = await buildCustomerBookingsReply(pool, {
+        shopId: shopFromRoute.id,
+        shopName: shopFromRoute.name,
+        phoneDigits,
+        lineUserId,
+      })
+      if (replyToken && accessToken && result.text) {
+        await replyLineMessage({
+          channelAccessToken: accessToken,
+          replyToken,
+          text: result.text,
+        }).catch((err) => {
+          console.error('lineWebhook customer phone reply failed:', err.message)
+        })
+      }
+      return
+    }
+
     await linkShopPushTarget(pool, shopFromRoute, pushToId, accessToken, replyToken)
     return
   }

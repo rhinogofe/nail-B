@@ -4,7 +4,7 @@ const { signToken } = require('../config/passport')
 const auth     = require('../middleware/authMiddleware')
 const { getPool } = require('../db/pool')
 const { claimLegacyRewardsForRequest, findShopFromRequest, getShopPoints } = require('../utils/shopPoints')
-const { getAdminShopInfo } = require('../utils/shopAdmins')
+const { getAdminShopInfo, isSuperAdmin } = require('../utils/shopAdmins')
 const { createShopRecord } = require('../utils/createShopRecord')
 const { listShopPresets, getShopPreset } = require('../utils/shopPresets')
 const { normalizeShopSlugParam, isShopSlugFormat } = require('../utils/shopSlug')
@@ -66,6 +66,71 @@ function normalizeLoginName(name) {
   return String(name || '').trim()
 }
 
+function phoneDigitsOnly(phone) {
+  return String(phone || '').replace(/\D/g, '')
+}
+
+function canonicalPhoneProviderId(phone) {
+  let digits = phoneDigitsOnly(phone)
+  if (digits.length === 9) digits = `0${digits}`
+  if (digits.startsWith('66') && digits.length >= 11) {
+    digits = `0${digits.slice(2)}`
+  }
+  return digits
+}
+
+function phoneProviderIdVariants(phone) {
+  const canonical = canonicalPhoneProviderId(phone)
+  const variants = new Set()
+  if (canonical) variants.add(canonical)
+  if (canonical.length === 10 && canonical.startsWith('0')) {
+    variants.add(canonical.slice(1))
+  }
+  const raw = phoneDigitsOnly(phone)
+  if (raw) variants.add(raw)
+  return [...variants]
+}
+
+async function findPhoneAccountsByNumber(pool, phone) {
+  const variants = phoneProviderIdVariants(phone)
+  if (!variants.length) return []
+  const result = await pool.query(
+    `
+      SELECT id, name, provider_id, created_at
+      FROM users
+      WHERE provider = 'phone'
+        AND provider_id = ANY($1::text[])
+      ORDER BY created_at ASC
+    `,
+    [variants]
+  )
+  return result.rows
+}
+
+router.post('/phone-lookup-names', async (req, res) => {
+  const phone = normalizePhone(req.body?.phone)
+  const digits = canonicalPhoneProviderId(phone)
+
+  if (!digits || digits.length !== 10) {
+    return res.status(400).json({ error: 'กรุณากรอกเบอร์โทร 10 หลัก' })
+  }
+
+  try {
+    const pool = getPool()
+    const rows = await findPhoneAccountsByNumber(pool, phone)
+    const names = rows.map((row) => String(row.name || '').trim()).filter(Boolean)
+    res.json({
+      phone: digits,
+      names,
+      message: names.length
+        ? 'เลือกชื่อผู้จองที่เคยล็อกอิน แล้วกรอกชื่อเดิมด้านบน'
+        : 'ไม่พบบัญชีสำหรับเบอร์นี้ — กรอกชื่อและเบอร์เพื่อสร้างบัญชีใหม่',
+    })
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
 router.post('/phone-login', async (req, res) => {
   const name = normalizeLoginName(req.body?.name)
   const phone = normalizePhone(req.body?.phone)
@@ -76,38 +141,39 @@ router.post('/phone-login', async (req, res) => {
 
   try {
     const pool = getPool()
+    const digits = canonicalPhoneProviderId(phone)
+    const existing = await findPhoneAccountsByNumber(pool, phone)
 
-    const found = await pool.query(
-      `
-        SELECT *
-        FROM users
-        WHERE provider = 'phone'
-          AND provider_id = $1
-          AND lower(trim(name)) = lower(trim($2))
-        LIMIT 1
-      `,
-      [phone, name]
+    const user = existing.find(
+      (row) => row.name && row.name.trim().toLowerCase() === name.toLowerCase()
     )
 
-    let user = found.rows[0]
-
-    if (!user) {
-      const digits = phone.replace(/\D/g, '')
-      if (digits.length !== 10) {
-        return res.status(400).json({
-          error: 'ลูกค้าใหม่ต้องใช้เบอร์โทร 10 หลัก (เช่น 0812345678) · บัญชีเดิมใช้รหัสเดิมได้ตามปกติ',
-        })
-      }
-      const created = await pool.query(
-        `INSERT INTO users (name, email, avatar_url, provider, provider_id)
-         VALUES ($1, $2, $3, $4, $5)
-         RETURNING *`,
-        [name, `${digits}@phone.local`, null, 'phone', digits]
-      )
-      user = created.rows[0]
+    if (user) {
+      const full = await pool.query(`SELECT * FROM users WHERE id = $1 LIMIT 1`, [user.id])
+      const token = signToken(full.rows[0])
+      return res.json({ token })
     }
 
-    const token = signToken(user)
+    if (existing.length > 0) {
+      return res.status(409).json({
+        error: 'เบอร์นี้มีบัญชีแล้ว — กรุณาใช้ชื่อผู้จองเดิมหรือกด «ลืมชื่อผู้จอง» เพื่อดูชื่อที่ลงทะเบียน',
+        code: 'phone_name_mismatch',
+      })
+    }
+
+    if (digits.length !== 10) {
+      return res.status(400).json({
+        error: 'ลูกค้าใหม่ต้องใช้เบอร์โทร 10 หลัก (เช่น 0812345678)',
+      })
+    }
+
+    const created = await pool.query(
+      `INSERT INTO users (name, email, avatar_url, provider, provider_id)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING *`,
+      [name, `${digits}@phone.local`, null, 'phone', digits]
+    )
+    const token = signToken(created.rows[0])
     res.json({ token })
   } catch (err) {
     if (err.code === '23505') {
@@ -228,12 +294,20 @@ router.post('/register-shop', auth, async (req, res) => {
   }
 
   try {
+    if (await isSuperAdmin(pool, userId)) {
+      return res.status(409).json({
+        error: 'บัญชีแอดมินหลักไม่สามารถสมัครร้านผ่านหน้านี้ได้',
+      })
+    }
+
     const existingAdmin = await pool.query(
       `SELECT 1 FROM shop_admins WHERE user_id = $1 LIMIT 1`,
       [userId]
     )
     if (existingAdmin.rows.length) {
-      return res.status(409).json({ error: 'บัญชีนี้มีร้านแล้ว กรุณาเข้าสู่ระบบแอดมิน' })
+      return res.status(409).json({
+        error: 'บัญชีนี้เคยเป็นแอดมินสาขาแล้ว ไม่สามารถสมัครร้านใหม่ได้',
+      })
     }
 
     const client = await pool.connect()

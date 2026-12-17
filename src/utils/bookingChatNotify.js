@@ -3,6 +3,7 @@ const { getChatNotifySettings } = require('./chatNotifySettings')
 const { createChatMessage } = require('./chatMessages')
 const { ensureSystemChatUser } = require('./systemChatUser')
 const { pushAfterSystemChatNotify, pushAfterCustomerChatNotify } = require('./fcmPush')
+const { pushLineToLinkedCustomer } = require('./lineCustomerNotify')
 
 async function getShopAdminSenderId(poolOrClient, shopId) {
   const shopAdmin = await poolOrClient.query(
@@ -168,6 +169,7 @@ async function notifyCustomerUpcomingChat(poolOrClient, shopId, bookingId, minut
       messageId: row.id,
       bookingId,
     }).catch(() => null)
+    pushLineToLinkedCustomer(poolOrClient, shopId, customerUserId, `🔔 ใกล้ถึงเวลาคิว\n\n${text}`).catch(() => null)
     return { ok: true, messageId: row.id }
   } catch (err) {
     console.error('notifyCustomerUpcomingChat:', err.message)
