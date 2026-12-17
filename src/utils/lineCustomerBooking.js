@@ -493,6 +493,9 @@ async function handleLineCustomerBookingMessage(pool, {
   let session = await getLineBookingSession(pool, shopId, lineUserId)
 
   if (parseBookingCancelRequest(text)) {
+    if (!isActiveBookingSession(session)) {
+      return null
+    }
     await clearLineBookingSession(pool, shopId, lineUserId)
     return { text: 'ยกเลิกการจองแล้ว' }
   }
@@ -680,11 +683,6 @@ async function handleLineCustomerBookingMessage(pool, {
 
     const messages = await buildPaymentReplyMessages(pool, shopId, created.booking)
     return { messages }
-  }
-
-  if (session.step === 'await_slip') {
-    await clearLineBookingSession(pool, shopId, lineUserId)
-    return { text: 'พิมพ์ จอง เพื่อจองคิวใหม่ (ส่งสลิปในแชทได้ตลอดเมื่อโอนแล้ว)' }
   }
 
   return null

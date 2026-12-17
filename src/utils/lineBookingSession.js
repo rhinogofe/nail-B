@@ -1,5 +1,4 @@
 const SESSION_TTL_MS = 45 * 60 * 1000
-const SLIP_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
 let sessionSchemaReady = null
 
@@ -46,9 +45,12 @@ async function getLineBookingSession(pool, shopId, lineUserId) {
   )
   const row = result.rows[0]
   if (!row) return null
+  if (row.step === 'await_slip') {
+    await clearLineBookingSession(pool, shopId, lineUserId)
+    return null
+  }
   const updatedAt = row.updated_at ? new Date(row.updated_at).getTime() : 0
-  const ttl =
-    row.step === 'await_slip' && row.last_booking_id ? SLIP_SESSION_TTL_MS : SESSION_TTL_MS
+  const ttl = SESSION_TTL_MS
   if (Date.now() - updatedAt > ttl) {
     await clearLineBookingSession(pool, shopId, lineUserId)
     return null
