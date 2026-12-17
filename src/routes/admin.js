@@ -107,6 +107,11 @@ const {
   isValidPin,
   normalizeRegisterPhone,
 } = require('../utils/registerShopPin')
+const {
+  getAdminSupportLineUrl,
+  setAdminSupportLineUrl,
+  isValidSupportLineUrl,
+} = require('../utils/adminSupportLine')
 
 router.use(resolveShop)
 router.use(auth)
@@ -2016,6 +2021,32 @@ router.patch('/settings/chat-notify', async (req, res) => {
       slip_admin_template: settings.slipAdminTemplate,
     })
   } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+router.get('/support-line', async (req, res) => {
+  try {
+    const pool = getPool()
+    const url = await getAdminSupportLineUrl(pool)
+    const configured = Boolean(url && isValidSupportLineUrl(url))
+    res.json({ url: configured ? url : '', configured })
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+router.patch('/support-line', async (req, res) => {
+  if (req.shop.slug !== 'default' || !req.isSuperAdmin) {
+    return res.status(403).json({ error: 'เฉพาะแอดมินหลัก (default) เท่านั้น' })
+  }
+  try {
+    const pool = getPool()
+    const url = await setAdminSupportLineUrl(pool, req.body?.url)
+    const configured = Boolean(url)
+    res.json({ success: true, url, configured })
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message })
     res.status(500).json({ error: err.message })
   }
 })
