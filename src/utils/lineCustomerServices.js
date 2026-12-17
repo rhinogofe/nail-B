@@ -18,6 +18,46 @@ function formatServicePrice(price) {
   return `฿${Number(price).toLocaleString('th-TH', { maximumFractionDigits: 0 })}`
 }
 
+async function loadBookableServicesForDate(pool, shopId, bookingDate) {
+  const params = [shopId, bookingDate]
+  const result = await pool.query(
+    `
+      SELECT
+        n.id,
+        n.option_name,
+        n.price,
+        n.duration_min,
+        n.is_required
+      FROM nailoption n
+      LEFT JOIN service_categories c ON c.id = n.category_id AND c.shop_id = n.shop_id
+      WHERE n.shop_id = $1
+        AND n.is_active = true
+        AND (c.id IS NULL OR c.is_active = true)
+        AND (n.show_from_date IS NULL OR n.show_from_date <= $2)
+        AND (n.show_to_date IS NULL OR n.show_to_date >= $2)
+      ORDER BY COALESCE(c.sort_order, 9999) ASC, n.sort_order ASC, n.option_name ASC
+    `,
+    params
+  )
+  return result.rows
+}
+
+function buildLineServiceOffers(rows) {
+  const offers = []
+  for (const row of rows) {
+    const name = String(row.option_name || '').trim() || '-'
+    const req = row.is_required ? ' (บังคับ)' : ''
+    const label = `${name}${req} · ${formatServicePrice(row.price)} · ${formatDurationMin(row.duration_min)}`
+    offers.push({
+      key: String(offers.length + 1),
+      id: String(row.id),
+      option_name: name,
+      label,
+    })
+  }
+  return offers
+}
+
 async function loadVisibleShopServices(pool, shopId) {
   const result = await pool.query(
     `
@@ -63,6 +103,8 @@ async function buildShopServicesMenuReply(pool, { shopId, shopName }) {
 module.exports = {
   parseServicesMenuRequest,
   buildShopServicesMenuReply,
+  loadBookableServicesForDate,
+  buildLineServiceOffers,
   formatDurationMin,
   formatServicePrice,
 }

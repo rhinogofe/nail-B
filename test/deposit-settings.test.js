@@ -25,13 +25,17 @@ function mockPool(settingsRows, sumPrice = 0) {
 }
 
 test('resolveBookingPaymentAmount uses deposit when full payment is off', async () => {
-  const pool = mockPool([
-    ['deposit_amount', '300'],
-    ['deposit_full_payment_enabled', 'false'],
-  ])
+  const pool = mockPool(
+    [
+      ['deposit_amount', '300'],
+      ['deposit_full_payment_enabled', 'false'],
+    ],
+    850
+  )
   const result = await resolveBookingPaymentAmount(pool, 'shop-1', 'booking-1')
   assert.equal(result.fullPaymentEnabled, false)
   assert.equal(result.paymentAmount, 300)
+  assert.equal(result.serviceTotal, 850)
 })
 
 test('resolveBookingPaymentAmount sums service prices when full payment is on', async () => {

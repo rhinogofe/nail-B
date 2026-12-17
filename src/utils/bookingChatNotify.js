@@ -232,6 +232,12 @@ async function notifyBookingCancelledChat(poolOrClient, shopId, bookingId) {
           messageId: row.id,
           bookingId,
         }).catch(() => null)
+        pushLineToLinkedCustomer(
+          poolOrClient,
+          shopId,
+          customerUserId,
+          `❌ คิวถูกยกเลิก\n\n${text}`
+        ).catch(() => null)
       }
     }
     return { ok: true, results }
@@ -288,6 +294,12 @@ async function notifyBookingPaidChat(poolOrClient, shopId, bookingId) {
           messageId: row.id,
           bookingId,
         }).catch(() => null)
+        pushLineToLinkedCustomer(
+          poolOrClient,
+          shopId,
+          customerUserId,
+          `✅ ยืนยันการชำระเงินแล้ว\n\n${text}`
+        ).catch(() => null)
       }
     }
     return { ok: true, results }
@@ -297,7 +309,7 @@ async function notifyBookingPaidChat(poolOrClient, shopId, bookingId) {
   }
 }
 
-async function notifyAdminPaymentSlipChat(poolOrClient, shopId, bookingId) {
+async function notifyAdminPaymentSlipChat(poolOrClient, shopId, bookingId, options = {}) {
   try {
     const settings = await getChatNotifySettings(poolOrClient, shopId)
     if (!settings.slipAdminEnabled) {
@@ -310,7 +322,10 @@ async function notifyAdminPaymentSlipChat(poolOrClient, shopId, bookingId) {
     const customerUserId = await getBookingCustomerUserId(poolOrClient, shopId, bookingId)
     if (!customerUserId) return { ok: false, skipped: true, reason: 'no_customer' }
 
-    const text = applyTemplate(settings.slipAdminTemplate, ctx)
+    let text = applyTemplate(settings.slipAdminTemplate, ctx)
+    if (options.lineChatSlip) {
+      text = `${text}\n\n📎 สลิปส่งในแชท LINE OA — เปิด LINE ดูรูป (ไม่ได้เก็บในระบบ)`
+    }
     const row = await insertSystemChatMessage(poolOrClient, {
       shopId,
       relatedUserId: customerUserId,

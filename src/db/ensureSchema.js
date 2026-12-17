@@ -769,6 +769,25 @@ async function ensureSchema() {
       ON shop_user_line_links (shop_id, line_user_id);
     CREATE INDEX IF NOT EXISTS ix_shop_user_line_links_user
       ON shop_user_line_links (shop_id, user_id);
+
+    CREATE TABLE IF NOT EXISTS line_booking_sessions (
+      shop_id UUID NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+      line_user_id TEXT NOT NULL,
+      step TEXT NOT NULL DEFAULT 'idle',
+      customer_name TEXT,
+      phone_digits TEXT,
+      user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+      offered_slots JSONB,
+      last_booking_id UUID REFERENCES bookings(id) ON DELETE SET NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (shop_id, line_user_id)
+    );
+    CREATE INDEX IF NOT EXISTS ix_line_booking_sessions_updated
+      ON line_booking_sessions (updated_at);
+  `)
+  await pool.query(`
+    ALTER TABLE line_booking_sessions ADD COLUMN IF NOT EXISTS selected_slot JSONB;
+    ALTER TABLE line_booking_sessions ADD COLUMN IF NOT EXISTS offered_services JSONB;
   `)
 
   await pool.query(`

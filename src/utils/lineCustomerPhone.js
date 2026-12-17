@@ -157,4 +157,5 @@ module.exports = {
   parseCustomerPhoneFromText,
   buildCustomerBookingsReply,
   getShopLineUserIdForCustomer,
+  upsertShopUserLineLink,
 }

@@ -53,20 +53,20 @@ async function sumBookingServicePrices(poolOrClient, shopId, bookingId) {
 
 async function resolveBookingPaymentAmount(poolOrClient, shopId, bookingId) {
   const settings = await getDepositSettings(poolOrClient, shopId)
+  const serviceTotalRaw = await sumBookingServicePrices(poolOrClient, shopId, bookingId)
+  const serviceTotal = Math.max(0, Math.round(serviceTotalRaw))
   if (!settings.fullPaymentEnabled) {
     return {
       paymentAmount: settings.depositAmount,
       fullPaymentEnabled: false,
-      serviceTotal: null,
+      serviceTotal,
     }
   }
-  const serviceTotal = await sumBookingServicePrices(poolOrClient, shopId, bookingId)
-  const rounded = Math.max(0, Math.round(serviceTotal))
-  const paymentAmount = rounded > 0 ? rounded : settings.depositAmount
+  const paymentAmount = serviceTotal > 0 ? serviceTotal : settings.depositAmount
   return {
     paymentAmount,
     fullPaymentEnabled: true,
-    serviceTotal: rounded,
+    serviceTotal,
   }
 }
 
@@ -74,5 +74,6 @@ module.exports = {
   DEFAULT_DEPOSIT_AMOUNT,
   getDepositSettings,
   setDepositSettings,
+  sumBookingServicePrices,
   resolveBookingPaymentAmount,
 }

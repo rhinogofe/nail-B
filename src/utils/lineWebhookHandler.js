@@ -1,11 +1,12 @@
 const { getPool } = require('../db/pool')
 const { setLinePushSettings, getLinePushSettings } = require('./linePushSettings')
 const { isCentralLineBotEnabled, getCentralLineBotCredentials } = require('./lineBotMode')
-const { replyLineMessage } = require('./lineReply')
+const { replyLineMessage, replyLineMessages } = require('./lineReply')
 
 const { isShopSlugFormat, normalizeShopSlugParam } = require('./shopSlug')
 const { parseCustomerPhoneFromText, buildCustomerBookingsReply } = require('./lineCustomerPhone')
 const { parseServicesMenuRequest, buildShopServicesMenuReply } = require('./lineCustomerServices')
+const { handleLineCustomerBookingMessage, handleLineBookingSlipImage } = require('./lineCustomerBooking')
 
 function extractSlugFromMessage(text) {
   if (!text || typeof text !== 'string') return null
@@ -76,21 +77,81 @@ async function linkShopPushTarget(pool, shop, pushToId, accessToken, replyToken)
 }
 
 async function handleLineWebhookEvent(event, { shop: shopFromRoute = null } = {}) {
-  if (event.type !== 'message' || event.message?.type !== 'text') {
+  if (event.type !== 'message') {
     return
   }
 
   const replyToken = event.replyToken
+  const pool = getPool()
+
+  if (shopFromRoute && event.message?.type === 'image') {
+    const lineUserId = event.source?.type === 'user' ? event.source.userId : null
+    if (lineUserId && replyToken) {
+      const accessToken = await resolveAccessToken(pool, shopFromRoute.id)
+      const slipResult = await handleLineBookingSlipImage(pool, {
+        shopId: shopFromRoute.id,
+        lineUserId,
+      })
+      if (slipResult?.text && accessToken) {
+        await replyLineMessage({
+          channelAccessToken: accessToken,
+          replyToken,
+          text: slipResult.text,
+        }).catch(() => null)
+      }
+    }
+    return
+  }
+
+  if (event.message?.type !== 'text') {
+    return
+  }
+
   const text = event.message.text
   const pushToId = getPushToIdFromSource(event.source)
   if (!pushToId) return
 
-  const pool = getPool()
-
   if (shopFromRoute) {
     const accessToken = await resolveAccessToken(pool, shopFromRoute.id)
-    const phoneDigits = parseCustomerPhoneFromText(text)
     const lineUserId = event.source?.type === 'user' ? event.source.userId : null
+
+    if (lineUserId) {
+      const bookingResult = await handleLineCustomerBookingMessage(pool, {
+        shopId: shopFromRoute.id,
+        shopName: shopFromRoute.name,
+        lineUserId,
+        text,
+      })
+      if (bookingResult) {
+        if (replyToken && accessToken) {
+          const payload = bookingResult.messages?.length
+            ? { messages: bookingResult.messages }
+            : bookingResult.text
+              ? { text: bookingResult.text }
+              : null
+          if (payload?.messages) {
+            await replyLineMessages({
+              channelAccessToken: accessToken,
+              replyToken,
+              messages: payload.messages,
+            }).catch((err) => {
+              console.error('lineWebhook booking reply failed:', err.message)
+            })
+          } else if (payload?.text) {
+            await replyLineMessage({
+              channelAccessToken: accessToken,
+              replyToken,
+              text: payload.text,
+            }).catch((err) => {
+              console.error('lineWebhook booking reply failed:', err.message)
+            })
+          }
+        }
+        return
+      }
+    }
+
+    const phoneDigits = parseCustomerPhoneFromText(text)
 
     if (phoneDigits && lineUserId) {
       const result = await buildCustomerBookingsReply(pool, {

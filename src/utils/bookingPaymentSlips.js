@@ -4,6 +4,13 @@ const crypto = require('crypto')
 const { getUploadRoot } = require('./uploadPaths')
 const { parseBase64Image } = require('./usageRenewalSlips')
 
+/** สลิปส่งในแชท LINE — ไม่เก็บไฟล์บน server */
+const LINE_CHAT_SLIP_PLACEHOLDER = '__line_chat__'
+
+function isLineChatSlipFilename(filename) {
+  return String(filename || '') === LINE_CHAT_SLIP_PLACEHOLDER
+}
+
 const MIME_EXT = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
@@ -30,6 +37,7 @@ async function saveBookingPaymentSlip(buffer, ext) {
 }
 
 async function deleteBookingPaymentSlip(filename) {
+  if (isLineChatSlipFilename(filename)) return
   const filePath = bookingSlipPath(filename)
   if (!filePath) return
   try {
@@ -77,6 +85,7 @@ async function markBookingSlipConfirmed(poolOrClient, bookingId, reviewerUserId 
 }
 
 async function readBookingPaymentSlip(filename) {
+  if (isLineChatSlipFilename(filename)) return null
   const filePath = bookingSlipPath(filename)
   if (!filePath) return null
   try {
@@ -106,10 +115,13 @@ function mapSlipRow(row) {
     booking_status: row.booking_status,
     user_name: row.user_name,
     user_email: row.user_email,
+    is_line_chat_slip: isLineChatSlipFilename(row.slip_filename),
   }
 }
 
 module.exports = {
+  LINE_CHAT_SLIP_PLACEHOLDER,
+  isLineChatSlipFilename,
   parseBase64Image,
   saveBookingPaymentSlip,
   deleteBookingPaymentSlip,
