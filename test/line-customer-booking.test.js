@@ -12,7 +12,7 @@ const {
 test('parseBookingMenuRequest', () => {
   assert.equal(parseBookingMenuRequest('จอง'), true)
   assert.equal(parseBookingMenuRequest(' จอง '), true)
-  assert.equal(parseBookingMenuRequest('จองคิว'), false)
+  assert.equal(parseBookingMenuRequest('จองคิว'), true)
 })
 
 test('parseBooking confirm and edit', () => {

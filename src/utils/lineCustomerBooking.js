@@ -33,7 +33,14 @@ const { formatHmLabel } = require('./clockLabel')
 function parseBookingMenuRequest(text) {
   const trimmed = String(text || '').trim()
   if (!trimmed) return false
-  return trimmed.replace(/\s+/g, '').toLowerCase() === 'จอง'
+  const normalized = trimmed.replace(/\s+/g, '').toLowerCase()
+  return normalized === 'จอง' || normalized === 'จองคิว'
+}
+
+function canStartLineBookingFromSession(session) {
+  if (!session?.step || session.step === 'idle') return true
+  if (session.step === 'await_slip') return false
+  return true
 }
 
 function parseBookingCancelRequest(text) {
@@ -468,7 +475,17 @@ async function handleLineCustomerBookingMessage(pool, {
     return { text: 'ยกเลิกการจองแล้ว' }
   }
 
-  if (parseBookingMenuRequest(text) && (!session || session.step === 'idle')) {
+  if (parseBookingMenuRequest(text) && session?.step === 'await_slip') {
+    return {
+      text:
+        'คิวนี้รอชำระเงินอยู่ — ส่งสลิปในแชทได้\nหลังแอดมินยืนยันแล้ว พิมพ์ จอง เพื่อจองคิวใหม่',
+    }
+  }
+
+  if (parseBookingMenuRequest(text) && canStartLineBookingFromSession(session)) {
+    if (session) {
+      await clearLineBookingSession(pool, shopId, lineUserId)
+    }
     const offers = await collectLineBookingSlotOffers(pool, shopId)
     if (!offers.length) {
       return { text: 'ร้านไม่มีคิวว่างช่วงนี้ กรุณาทักใหม่ภายหลังหรือจองผ่านเว็บ' }
@@ -785,6 +802,7 @@ async function handleLineBookingSlipImage(pool, {
 
 module.exports = {
   parseBookingMenuRequest,
+  canStartLineBookingFromSession,
   parseBookingCancelRequest,
   parseBookingConfirmRequest,
   parseBookingEditRequest,

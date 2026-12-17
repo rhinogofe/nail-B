@@ -6,7 +6,11 @@ const { replyLineMessage, replyLineMessages } = require('./lineReply')
 const { isShopSlugFormat, normalizeShopSlugParam } = require('./shopSlug')
 const { parseCustomerPhoneFromText, buildCustomerBookingsReply } = require('./lineCustomerPhone')
 const { parseServicesMenuRequest, buildShopServicesMenuReply } = require('./lineCustomerServices')
-const { handleLineCustomerBookingMessage, handleLineBookingSlipImage } = require('./lineCustomerBooking')
+const {
+  handleLineCustomerBookingMessage,
+  handleLineBookingSlipImage,
+  parseBookingMenuRequest,
+} = require('./lineCustomerBooking')
 
 function extractSlugFromMessage(text) {
   if (!text || typeof text !== 'string') return null
@@ -123,7 +127,13 @@ async function handleLineWebhookEvent(event, { shop: shopFromRoute = null } = {}
         text,
       })
       if (bookingResult) {
-        if (replyToken && accessToken) {
+        if (!accessToken) {
+          console.error(
+            `lineWebhook: booking reply skipped — no access token shop=${shopFromRoute.slug} (ตั้ง Token ในแอดมิน + Premium/บอทร้านเอง)`
+          )
+        } else if (!replyToken) {
+          console.error(`lineWebhook: booking reply skipped — no replyToken shop=${shopFromRoute.slug}`)
+        } else {
           const payload = bookingResult.messages?.length
             ? { messages: bookingResult.messages }
             : bookingResult.text
@@ -149,6 +159,15 @@ async function handleLineWebhookEvent(event, { shop: shopFromRoute = null } = {}
         }
         return
       }
+    }
+
+    if (!lineUserId && parseBookingMenuRequest(text) && replyToken && accessToken) {
+      await replyLineMessage({
+        channelAccessToken: accessToken,
+        replyToken,
+        text: 'จองคิวใช้ได้ในแชทส่วนตัวกับร้าน (1:1) ไม่รองรับในกลุ่ม',
+      }).catch(() => null)
+      return
     }
 
     const phoneDigits = parseCustomerPhoneFromText(text)
@@ -203,6 +222,16 @@ async function handleLineWebhookEvent(event, { shop: shopFromRoute = null } = {}
   }
 
   const helpText = `สวัสดีครับ 👋\n\nพิมพ์ slug ร้านของคุณเพื่อผูกรับแจ้งเตือนคิวจอง\n\nตัวอย่าง:\ncopytest\n/copytest/bookings\n\nslug ดูได้ที่แอดมิน → ร้าน / สาขา`
+
+  if (parseBookingMenuRequest(text) && replyToken && centralToken) {
+    await replyLineMessage({
+      channelAccessToken: centralToken,
+      replyToken,
+      text:
+        'จองคิวผ่าน LINE ทำที่ OA ร้านโดยตรง (add เพื่อนสาขา) แล้วพิมพ์ จอง\n\nบอทกลางใช้สำหรับทีมร้านส่ง slug รับแจ้งจองเท่านั้น',
+    }).catch(() => null)
+    return
+  }
 
   const slug = extractSlugFromMessage(text)
   const centralToken = isCentralLineBotEnabled() ? getCentralLineBotCredentials().channelAccessToken : ''
