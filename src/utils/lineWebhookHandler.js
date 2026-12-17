@@ -110,6 +110,22 @@ async function handleLineWebhookEvent(event, { shop: shopFromRoute = null } = {}
       return
     }
 
+    const slugFromText = extractSlugFromMessage(text)
+    const routeSlug = normalizeShopSlugParam(shopFromRoute.slug)
+    if (!slugFromText) {
+      return
+    }
+    if (slugFromText !== routeSlug) {
+      if (replyToken && accessToken) {
+        await replyLineMessage({
+          channelAccessToken: accessToken,
+          replyToken,
+          text: `slug ไม่ตรงกับ OA สาขานี้\n\nส่ง slug ของสาขานี้เท่านั้น เช่น\n${routeSlug}\n/${routeSlug}/bookings\n\nทีมร้านใช้เพื่อผูกรับแจ้งคิวจอง · ลูกค้าดูคิวให้ส่งเบอร์ที่ใช้ล็อกอิน`,
+        }).catch(() => null)
+      }
+      return
+    }
+
     await linkShopPushTarget(pool, shopFromRoute, pushToId, accessToken, replyToken)
     return
   }
