@@ -38,8 +38,7 @@ function parseBookingMenuRequest(text) {
 }
 
 function canStartLineBookingFromSession(session) {
-  if (!session?.step || session.step === 'idle') return true
-  if (session.step === 'await_slip') return false
+  if (!session?.step || session.step === 'idle' || session.step === 'await_slip') return true
   return true
 }
 
@@ -414,7 +413,12 @@ async function buildPaymentReplyMessages(pool, shopId, booking) {
   } else {
     lines.push('⏱ กรุณาชำระภายในเวลาที่สาขากำหนด')
   }
-  lines.push('', 'โอนเสร็จแล้ว ส่งสลิปในแชทนี้ รอแอดมินตรวจสอบ')
+  lines.push(
+    '',
+    'โอนแล้วส่งสลิปในแชทนี้ได้ — ร้านจะตรวจและยืนยัน',
+    '',
+    '✅ ขั้นตอนจองในแชทจบแล้ว พิมพ์ จอง เพื่อจองคิวใหม่ได้เลย'
+  )
 
   const messages = []
   const qrUrl = absolutePublicUrl(ui.ui_kshop_qr_url || '')
@@ -489,21 +493,8 @@ async function handleLineCustomerBookingMessage(pool, {
   let session = await getLineBookingSession(pool, shopId, lineUserId)
 
   if (parseBookingCancelRequest(text)) {
-    if (session?.step === 'await_slip' && session.last_booking_id) {
-      return {
-        text:
-          'คิวนี้รอชำระเงินอยู่ — ส่งรูปสลิปในแชทได้เลย\nหากต้องการเลิกคิว กรุณาติดต่อร้าน',
-      }
-    }
     await clearLineBookingSession(pool, shopId, lineUserId)
     return { text: 'ยกเลิกการจองแล้ว' }
-  }
-
-  if (parseBookingMenuRequest(text) && session?.step === 'await_slip') {
-    return {
-      text:
-        'คิวนี้รอชำระเงินอยู่ — ส่งสลิปในแชทได้\nหลังแอดมินยืนยันแล้ว พิมพ์ จอง เพื่อจองคิวใหม่',
-    }
   }
 
   if (parseBookingMenuRequest(text) && canStartLineBookingFromSession(session)) {
@@ -685,35 +676,21 @@ async function handleLineCustomerBookingMessage(pool, {
       }
     }
 
-    await upsertLineBookingSession(pool, shopId, lineUserId, {
-      step: 'await_slip',
-      last_booking_id: created.booking.id,
-      selected_slot: null,
-      offered_services: null,
-    })
+    await clearLineBookingSession(pool, shopId, lineUserId)
 
     const messages = await buildPaymentReplyMessages(pool, shopId, created.booking)
     return { messages }
   }
 
   if (session.step === 'await_slip') {
-    return {
-      text: 'ส่งรูปสลิปการโอนในแชทนี้ได้เลย — รอแอดมินยืนยัน\nหลังยืนยันแล้ว พิมพ์ จอง เพื่อจองคิวใหม่',
-    }
+    await clearLineBookingSession(pool, shopId, lineUserId)
+    return { text: 'พิมพ์ จอง เพื่อจองคิวใหม่ (ส่งสลิปในแชทได้ตลอดเมื่อโอนแล้ว)' }
   }
 
   return null
 }
 
 async function resolveSlipUploadBooking(pool, shopId, lineUserId) {
-  const session = await getLineBookingSession(pool, shopId, lineUserId)
-  if (session?.last_booking_id && session.step === 'await_slip') {
-    return {
-      bookingId: session.last_booking_id,
-      expectedUserId: session.user_id,
-    }
-  }
-
   const linkRes = await pool.query(
     `
       SELECT user_id
@@ -815,10 +792,6 @@ async function handleLineBookingSlipImage(pool, {
     booking_date: booking.booking_date,
   })
   notifyAdminPaymentSlipChat(pool, shopId, booking.id, { lineChatSlip: true }).catch(() => null)
-  const session = await getLineBookingSession(pool, shopId, lineUserId)
-  if (session?.step === 'await_slip') {
-    await clearLineBookingSession(pool, shopId, lineUserId)
-  }
 
   return {
     text:
