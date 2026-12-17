@@ -34,7 +34,14 @@ function parseBookingMenuRequest(text) {
   const trimmed = String(text || '').trim()
   if (!trimmed) return false
   const normalized = trimmed.replace(/\s+/g, '').toLowerCase()
-  return normalized === 'จอง' || normalized === 'จองคิว'
+  return normalized === 'จอง'
+}
+
+function parseSlotAvailabilityRequest(text) {
+  const trimmed = String(text || '').trim()
+  if (!trimmed) return false
+  const normalized = trimmed.replace(/\s+/g, '').toLowerCase()
+  return normalized === 'คิวว่าง'
 }
 
 function canStartLineBookingFromSession(session) {
@@ -233,6 +240,7 @@ function looksLikeBookingFlowKeyword(text) {
   if (!t) return false
   return (
     parseBookingMenuRequest(t) ||
+    parseSlotAvailabilityRequest(t) ||
     parseServicesMenuRequest(t) ||
     parseBookingConfirmRequest(t) ||
     parseBookingEditRequest(t)
@@ -455,6 +463,14 @@ function formatChoiceListHeader({ title, exampleLine, multiHint }) {
   return lines
 }
 
+function formatSlotAvailabilityList(offers) {
+  const lines = ['คิวว่าง', '']
+  for (const o of offers) {
+    lines.push(`${o.key}) ${o.label}`)
+  }
+  return lines.join('\n').trimEnd()
+}
+
 function formatSlotOffersList(offers) {
   const lines = formatChoiceListHeader({
     title: 'เลือกคิว — ตอบได้ 2 แบบ',
@@ -500,13 +516,21 @@ async function handleLineCustomerBookingMessage(pool, {
     return { text: 'ยกเลิกการจองแล้ว' }
   }
 
+  if (parseSlotAvailabilityRequest(text)) {
+    const offers = await collectLineBookingSlotOffers(pool, shopId)
+    if (!offers.length) {
+      return { text: 'คิวช่วงนี้เต็มแล้ว' }
+    }
+    return { text: formatSlotAvailabilityList(offers) }
+  }
+
   if (parseBookingMenuRequest(text) && canStartLineBookingFromSession(session)) {
     if (session) {
       await clearLineBookingSession(pool, shopId, lineUserId)
     }
     const offers = await collectLineBookingSlotOffers(pool, shopId)
     if (!offers.length) {
-      return { text: 'ร้านไม่มีคิวว่างช่วงนี้ กรุณาทักใหม่ภายหลังหรือจองผ่านเว็บ' }
+      return { text: 'คิวช่วงนี้เต็มแล้ว' }
     }
     await upsertLineBookingSession(pool, shopId, lineUserId, {
       step: 'await_name',
@@ -519,7 +543,7 @@ async function handleLineCustomerBookingMessage(pool, {
       last_booking_id: null,
     })
     return {
-      text: `จองคิวที่ ${shopName}\n\nกรุณาพิมพ์ชื่อผู้จอง\n\nพิมพ์ ยกเลิก เพื่อยกเลิก`,
+      text: `จองที่ ${shopName}\n\nกรุณาพิมพ์ชื่อผู้จอง\n\nพิมพ์ ยกเลิก เพื่อยกเลิก`,
     }
   }
 
@@ -797,6 +821,7 @@ async function handleLineBookingSlipImage(pool, {
 
 module.exports = {
   parseBookingMenuRequest,
+  parseSlotAvailabilityRequest,
   canStartLineBookingFromSession,
   parseBookingCancelRequest,
   parseBookingConfirmRequest,

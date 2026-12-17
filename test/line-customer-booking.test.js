@@ -2,6 +2,7 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const {
   parseBookingMenuRequest,
+  parseSlotAvailabilityRequest,
   parseBookingCancelRequest,
   parseBookingConfirmRequest,
   parseBookingEditRequest,
@@ -13,7 +14,14 @@ const {
 test('parseBookingMenuRequest', () => {
   assert.equal(parseBookingMenuRequest('จอง'), true)
   assert.equal(parseBookingMenuRequest(' จอง '), true)
-  assert.equal(parseBookingMenuRequest('จองคิว'), true)
+  assert.equal(parseBookingMenuRequest('จองคิว'), false)
+  assert.equal(parseBookingMenuRequest('จองคิวนะ'), false)
+})
+
+test('parseSlotAvailabilityRequest', () => {
+  assert.equal(parseSlotAvailabilityRequest('คิวว่าง'), true)
+  assert.equal(parseSlotAvailabilityRequest(' คิว ว่าง '), true)
+  assert.equal(parseSlotAvailabilityRequest('จอง'), false)
 })
 
 test('parseBooking confirm and edit', () => {
