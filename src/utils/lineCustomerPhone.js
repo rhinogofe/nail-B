@@ -125,22 +125,19 @@ async function buildCustomerBookingsReply(pool, { shopId, shopName, phoneDigits,
   }
 
   const slotHours = await getBookingSlotHours(pool, shopId)
-  const lines = [`คิวของคุณที่ ${shopName}`, '']
+  const lines = ['คิวของคุณ', '']
   for (const row of rows) {
     const endHour = row.end_hour ?? bookingEndHour(row.start_hour, slotHours)
     const endMinute = row.end_minute ?? 0
     const status = STATUS_LABELS[row.status] || row.status
-    const services = String(row.services || '').trim() || '-'
-    const shortId = String(row.id).split('-')[0]
     lines.push(
       `📅 ${formatThaiBookingDate(row.booking_date)} ${formatHmLabel(row.start_hour, row.start_minute)}–${formatHmLabel(endHour, endMinute)}`,
-      `💅 ${services}`,
-      `📋 ${status} · รหัส ${shortId}`,
+      `📍 ${shopName}`,
+      `📋 ${status}`,
       ''
     )
   }
-  lines.push('ผูก LINE นี้กับบัญชีแล้ว — ถ้าเปิดแจ้งเตือนใกล้ถึงคิวในแอดมิน ระบบจะส่งเตือนที่แชทนี้ด้วย')
-  return { ok: true, userId, text: lines.join('\n').slice(0, 4800) }
+  return { ok: true, userId, text: lines.join('\n').trimEnd().slice(0, 4800) }
 }
 
 async function getShopLineUserIdForCustomer(pool, shopId, userId) {

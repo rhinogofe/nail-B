@@ -5,6 +5,7 @@ const { replyLineMessage } = require('./lineReply')
 
 const { isShopSlugFormat, normalizeShopSlugParam } = require('./shopSlug')
 const { parseCustomerPhoneFromText, buildCustomerBookingsReply } = require('./lineCustomerPhone')
+const { parseServicesMenuRequest, buildShopServicesMenuReply } = require('./lineCustomerServices')
 
 function extractSlugFromMessage(text) {
   if (!text || typeof text !== 'string') return null
@@ -105,6 +106,23 @@ async function handleLineWebhookEvent(event, { shop: shopFromRoute = null } = {}
           text: result.text,
         }).catch((err) => {
           console.error('lineWebhook customer phone reply failed:', err.message)
+        })
+      }
+      return
+    }
+
+    if (parseServicesMenuRequest(text)) {
+      const result = await buildShopServicesMenuReply(pool, {
+        shopId: shopFromRoute.id,
+        shopName: shopFromRoute.name,
+      })
+      if (replyToken && accessToken && result.text) {
+        await replyLineMessage({
+          channelAccessToken: accessToken,
+          replyToken,
+          text: result.text,
+        }).catch((err) => {
+          console.error('lineWebhook services menu reply failed:', err.message)
         })
       }
       return
