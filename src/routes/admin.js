@@ -56,6 +56,12 @@ const crypto = require('crypto')
 const { getCouponSettings, setCouponSettings, awardCompletionPoints, listCouponOffers } = require('../utils/couponSettings')
 const { overlayShopPoints, setShopPoints, addShopPoints } = require('../utils/shopPoints')
 const { getLinePushSettings, setLinePushSettings, enrichShopsWithLinePush, DEFAULT_TEMPLATE: LINE_NOTIFY_DEFAULT_TEMPLATE } = require('../utils/linePushSettings')
+const {
+  getLineCustomerBotSettings,
+  setLineCustomerBotSettings,
+  DEFAULT_TEMPLATES: LINE_CUSTOMER_BOT_DEFAULT_TEMPLATES,
+  LineCustomerBotValidationError,
+} = require('../utils/lineCustomerBotSettings')
 const { isCentralLineBotEnabled } = require('../utils/lineBotMode')
 const { notifyShopNewBooking } = require('../utils/bookingLineNotify')
 const { notifyAdminNewBookingChat, notifyBookingCancelledChat, notifyBookingPaidChat } = require('../utils/bookingChatNotify')
@@ -1797,6 +1803,7 @@ router.get('/settings/line-push', async (req, res) => {
     const pool = getPool()
     const slug = req.shop.slug
     const settings = await getLinePushSettings(pool, req.shop.id, { shopSlug: slug })
+    const customerBot = await getLineCustomerBotSettings(pool, req.shop.id)
     res.json({
       enabled: settings.pushEnabledFlag,
       can_edit_enabled: Boolean(req.isSuperAdmin),
@@ -1813,6 +1820,13 @@ router.get('/settings/line-push', async (req, res) => {
       webhook_url: settings.webhookPath,
       notify_template: settings.notifyTemplate,
       default_template: LINE_NOTIFY_DEFAULT_TEMPLATE,
+      customer_bot_enabled: customerBot.enabled,
+      customer_bot_templates: customerBot.templates,
+      customer_bot_default_templates: LINE_CUSTOMER_BOT_DEFAULT_TEMPLATES,
+      customer_bot_template_meta: customerBot.template_meta,
+      customer_bot_command_groups: customerBot.template_command_groups,
+      customer_bot_triggers: customerBot.triggers,
+      customer_bot_default_triggers: customerBot.default_triggers,
     })
   } catch (err) {
     res.status(500).json({ error: err.message })
@@ -1848,26 +1862,52 @@ router.patch('/settings/line-push', async (req, res) => {
       partial.channelSecret = req.body.channel_secret
     }
     const settings = await setLinePushSettings(pool, req.shop.id, partial)
-    const refreshed = await getLinePushSettings(pool, req.shop.id, { shopSlug: slug })
+    const pushRefreshed = await getLinePushSettings(pool, req.shop.id, { shopSlug: slug })
+    let customerBot = await getLineCustomerBotSettings(pool, req.shop.id)
+    if (pushRefreshed.uses_own_bot) {
+      if (typeof req.body?.customer_bot_enabled === 'boolean') {
+        customerBot = await setLineCustomerBotSettings(pool, req.shop.id, {
+          enabled: req.body.customer_bot_enabled,
+        })
+      }
+      if (req.body?.customer_bot_templates && typeof req.body.customer_bot_templates === 'object') {
+        customerBot = await setLineCustomerBotSettings(pool, req.shop.id, {
+          templates: req.body.customer_bot_templates,
+        })
+      }
+      if (req.body?.customer_bot_triggers && typeof req.body.customer_bot_triggers === 'object') {
+        customerBot = await setLineCustomerBotSettings(pool, req.shop.id, {
+          triggers: req.body.customer_bot_triggers,
+        }, { shopSlug: slug })
+      }
+    }
     res.json({
       success: true,
-      enabled: refreshed.pushEnabledFlag,
+      enabled: pushRefreshed.pushEnabledFlag,
       can_edit_enabled: Boolean(req.isSuperAdmin),
-      central_bot_enabled: refreshed.central_bot_enabled,
-      use_own_bot: refreshed.use_own_bot,
-      uses_own_bot: refreshed.uses_own_bot,
-      can_edit_use_own_bot: Boolean(req.isSuperAdmin && refreshed.central_bot_enabled),
-      push_to_id: refreshed.pushToId,
-      token_masked: refreshed.tokenMasked,
-      secret_masked: refreshed.secretMasked,
-      token_configured: refreshed.tokenConfigured,
-      secret_configured: refreshed.secretConfigured,
-      token_from_env: refreshed.tokenFromEnv,
-      webhook_url: refreshed.webhookPath,
-      notify_template: refreshed.notifyTemplate,
+      central_bot_enabled: pushRefreshed.central_bot_enabled,
+      use_own_bot: pushRefreshed.use_own_bot,
+      uses_own_bot: pushRefreshed.uses_own_bot,
+      can_edit_use_own_bot: Boolean(req.isSuperAdmin && pushRefreshed.central_bot_enabled),
+      push_to_id: pushRefreshed.pushToId,
+      token_masked: pushRefreshed.tokenMasked,
+      secret_masked: pushRefreshed.secretMasked,
+      token_configured: pushRefreshed.tokenConfigured,
+      secret_configured: pushRefreshed.secretConfigured,
+      token_from_env: pushRefreshed.tokenFromEnv,
+      webhook_url: pushRefreshed.webhookPath,
+      notify_template: pushRefreshed.notifyTemplate,
+      customer_bot_enabled: customerBot.enabled,
+      customer_bot_templates: customerBot.templates,
+      customer_bot_default_templates: LINE_CUSTOMER_BOT_DEFAULT_TEMPLATES,
+      customer_bot_template_meta: customerBot.template_meta,
+      customer_bot_command_groups: customerBot.template_command_groups,
+      customer_bot_triggers: customerBot.triggers,
+      customer_bot_default_triggers: customerBot.default_triggers,
     })
   } catch (err) {
-    res.status(500).json({ error: err.message })
+    const status = err instanceof LineCustomerBotValidationError ? 400 : 500
+    res.status(status).json({ error: err.message })
   }
 })
 

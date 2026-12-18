@@ -103,11 +103,12 @@ async function loadActiveBookingsForCustomer(pool, shopId, userId) {
 }
 
 async function buildCustomerBookingsReply(pool, { shopId, shopName, phoneDigits, lineUserId }) {
+  const { lineCustomerBotText } = require('./lineCustomerBotSettings')
   const userId = await findPhoneUserId(pool, phoneDigits)
   if (!userId) {
     return {
       ok: false,
-      text: 'ไม่พบสมาชิกที่ลงทะเบียนด้วยเบอร์นี้ในระบบ\n\nลองใช้เบอร์เดียวกับที่ล็อกอินจองคิว หรือจองผ่านเว็บก่อน',
+      text: await lineCustomerBotText(pool, shopId, 'phone_no_member'),
     }
   }
 
@@ -120,12 +121,13 @@ async function buildCustomerBookingsReply(pool, { shopId, shopName, phoneDigits,
     return {
       ok: true,
       userId,
-      text: `ไม่มีคิวที่รออยู่สำหรับเบอร์นี้ที่ ${shopName}\n\nหากเพิ่งจอง รอสักครู่แล้วส่งเบอร์อีกครั้ง`,
+      text: await lineCustomerBotText(pool, shopId, 'phone_no_bookings', { shop: shopName }),
     }
   }
 
   const slotHours = await getBookingSlotHours(pool, shopId)
-  const lines = ['คิวของคุณ', '']
+  const header = await lineCustomerBotText(pool, shopId, 'phone_list_header')
+  const lines = [header, '']
   for (const row of rows) {
     const endHour = row.end_hour ?? bookingEndHour(row.start_hour, slotHours)
     const endMinute = row.end_minute ?? 0

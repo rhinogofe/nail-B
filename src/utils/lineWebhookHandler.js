@@ -11,6 +11,11 @@ const {
   handleLineBookingSlipImage,
   parseBookingMenuRequest,
 } = require('./lineCustomerBooking')
+const {
+  isLineCustomerBotEnabled,
+  lineCustomerBotText,
+  getLineCustomerBotSettings,
+} = require('./lineCustomerBotSettings')
 
 function extractSlugFromMessage(text) {
   if (!text || typeof text !== 'string') return null
@@ -55,27 +60,32 @@ async function lookupShopBySlug(pool, slug) {
   return result.rows[0] || null
 }
 
-async function linkShopPushTarget(pool, shop, pushToId, accessToken, replyToken) {
+async function linkShopPushTarget(pool, shop, pushToId, accessToken, replyToken, { reply = true } = {}) {
   const existing = await getLinePushSettings(pool, shop.id, { includeToken: true })
   await setLinePushSettings(pool, shop.id, { pushToId })
   console.log(`lineWebhook: linked shop "${shop.slug}" → ${pushToId}`)
 
-  const destLabel = 'LINE นี้'
   const enabledNow = existing.pushEnabledFlag
   const linkNote = enabledNow
     ? 'เมื่อลูกค้าจองคิว จะแจ้งเตือนที่นี่อัตโนมัติ'
     : 'แจ้งเตือนยังปิดอยู่ — แอดมินหลักต้องเปิดให้ก่อนจึงจะส่งเมื่อมีคิวจอง'
 
-  if (replyToken && accessToken) {
-    const reply = await replyLineMessage({
+  if (reply && replyToken && accessToken) {
+    const text = await lineCustomerBotText(pool, shop.id, 'notify_link_success', {
+      shop: shop.name,
+      slug: shop.slug,
+      pushToId,
+      linkNote,
+    })
+    const replyResult = await replyLineMessage({
       channelAccessToken: accessToken,
       replyToken,
-      text: `✅ ผูกรับแจ้งเตือนแล้ว\n\nร้าน: ${shop.name}\nslug: ${shop.slug}\nส่งไปที่: ${destLabel}\nID: ${pushToId}\n\n${linkNote}`,
+      text,
     }).catch((err) => ({ ok: false, error: err.message }))
-    if (!reply?.ok) {
-      console.error('lineWebhook reply failed:', reply?.status, reply?.error)
+    if (!replyResult?.ok) {
+      console.error('lineWebhook reply failed:', replyResult?.status, replyResult?.error)
     }
-  } else if (replyToken && !accessToken) {
+  } else if (reply && replyToken && !accessToken) {
     console.error('lineWebhook: linked OK but no access token to reply')
   }
 }
@@ -118,6 +128,15 @@ async function handleLineWebhookEvent(event, { shop: shopFromRoute = null } = {}
   if (shopFromRoute) {
     const accessToken = await resolveAccessToken(pool, shopFromRoute.id)
     const lineUserId = event.source?.type === 'user' ? event.source.userId : null
+    const customerBotOn = await isLineCustomerBotEnabled(pool, shopFromRoute.id)
+    const customerBotSettings = customerBotOn
+      ? await getLineCustomerBotSettings(pool, shopFromRoute.id)
+      : null
+    const triggers = customerBotSettings?.triggers || {}
+
+    if (!customerBotOn) {
+      return
+    }
 
     if (lineUserId) {
       let bookingResult
@@ -130,11 +149,12 @@ async function handleLineWebhookEvent(event, { shop: shopFromRoute = null } = {}
         })
       } catch (err) {
         console.error(`lineWebhook booking handler error shop=${shopFromRoute.slug}:`, err.message)
-        if (parseBookingMenuRequest(text) && replyToken && accessToken) {
+        if (parseBookingMenuRequest(text, triggers.book) && replyToken && accessToken) {
+          const errText = await lineCustomerBotText(pool, shopFromRoute.id, 'booking_error')
           await replyLineMessage({
             channelAccessToken: accessToken,
             replyToken,
-            text: 'ระบบจองมีปัญหาชั่วคราว กรุณาลองใหม่ในอีกสักครู่ หรือจองผ่านเว็บ',
+            text: errText,
           }).catch(() => null)
         }
         return
@@ -174,11 +194,12 @@ async function handleLineWebhookEvent(event, { shop: shopFromRoute = null } = {}
       }
     }
 
-    if (!lineUserId && parseBookingMenuRequest(text) && replyToken && accessToken) {
+    if (!lineUserId && parseBookingMenuRequest(text, triggers.book) && replyToken && accessToken) {
+      const groupText = await lineCustomerBotText(pool, shopFromRoute.id, 'booking_group_only')
       await replyLineMessage({
         channelAccessToken: accessToken,
         replyToken,
-        text: 'จองคิวใช้ได้ในแชทส่วนตัวกับร้าน (1:1) ไม่รองรับในกลุ่ม',
+        text: groupText,
       }).catch(() => null)
       return
     }
@@ -204,7 +225,7 @@ async function handleLineWebhookEvent(event, { shop: shopFromRoute = null } = {}
       return
     }
 
-    if (parseServicesMenuRequest(text)) {
+    if (parseServicesMenuRequest(text, triggers.services)) {
       const result = await buildShopServicesMenuReply(pool, {
         shopId: shopFromRoute.id,
         shopName: shopFromRoute.name,
@@ -235,6 +256,7 @@ async function handleLineWebhookEvent(event, { shop: shopFromRoute = null } = {}
   }
 
   const helpText = `สวัสดีครับ 👋\n\nพิมพ์ slug ร้านของคุณเพื่อผูกรับแจ้งเตือนคิวจอง\n\nตัวอย่าง:\ncopytest\n/copytest/bookings\n\nslug ดูได้ที่แอดมิน → ร้าน / สาขา`
+  const centralToken = isCentralLineBotEnabled() ? getCentralLineBotCredentials().channelAccessToken : ''
 
   if (parseBookingMenuRequest(text) && replyToken && centralToken) {
     await replyLineMessage({
@@ -247,7 +269,6 @@ async function handleLineWebhookEvent(event, { shop: shopFromRoute = null } = {}
   }
 
   const slug = extractSlugFromMessage(text)
-  const centralToken = isCentralLineBotEnabled() ? getCentralLineBotCredentials().channelAccessToken : ''
 
   if (!slug) {
     if (replyToken && centralToken) {

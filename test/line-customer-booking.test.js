@@ -16,6 +16,8 @@ test('parseBookingMenuRequest', () => {
   assert.equal(parseBookingMenuRequest(' จอง '), true)
   assert.equal(parseBookingMenuRequest('จองคิว'), false)
   assert.equal(parseBookingMenuRequest('จองคิวนะ'), false)
+  assert.equal(parseBookingMenuRequest('จองดู', 'จองดู'), true)
+  assert.equal(parseBookingMenuRequest('จอง', 'จองดู'), false)
 })
 
 test('parseSlotAvailabilityRequest', () => {

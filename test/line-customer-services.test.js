@@ -12,6 +12,7 @@ test('parseServicesMenuRequest matches บริการ only', () => {
   assert.equal(parseServicesMenuRequest('บริการ '), true)
   assert.equal(parseServicesMenuRequest('ราคาบริการ'), false)
   assert.equal(parseServicesMenuRequest('default'), false)
+  assert.equal(parseServicesMenuRequest('เมนู', 'เมนู'), true)
 })
 
 test('formatDurationMin and price', () => {

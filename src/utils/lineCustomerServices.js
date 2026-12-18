@@ -1,7 +1,7 @@
-function parseServicesMenuRequest(text) {
-  const trimmed = String(text || '').trim()
-  if (!trimmed) return false
-  return trimmed.replace(/\s+/g, '').toLowerCase() === 'บริการ'
+const { lineCustomerBotText, matchesLineTrigger } = require('./lineCustomerBotSettings')
+
+function parseServicesMenuRequest(text, servicesTrigger = 'บริการ') {
+  return matchesLineTrigger(text, servicesTrigger)
 }
 
 function formatDurationMin(minutes) {
@@ -84,11 +84,12 @@ async function buildShopServicesMenuReply(pool, { shopId, shopName }) {
   if (!rows.length) {
     return {
       ok: true,
-      text: `ยังไม่มีบริการที่เปิดรับจองในขณะนี้ที่ ${shopName}`,
+      text: await lineCustomerBotText(pool, shopId, 'services_menu_empty', { shop: shopName }),
     }
   }
 
-  const lines = [`บริการที่ ${shopName}`, '']
+  const title = await lineCustomerBotText(pool, shopId, 'services_menu_title', { shop: shopName })
+  const lines = [title, '']
   for (const row of rows) {
     const name = String(row.option_name || '').trim() || '-'
     lines.push(

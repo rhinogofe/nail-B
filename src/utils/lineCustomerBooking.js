@@ -29,19 +29,18 @@ const {
 const { emitBookingChanged } = require('./bookingEvents')
 const { isShopFeatureOn } = require('./shopFeatureFlags')
 const { formatHmLabel } = require('./clockLabel')
+const {
+  lineCustomerBotText,
+  getLineCustomerBotSettings,
+  matchesLineTrigger,
+} = require('./lineCustomerBotSettings')
 
-function parseBookingMenuRequest(text) {
-  const trimmed = String(text || '').trim()
-  if (!trimmed) return false
-  const normalized = trimmed.replace(/\s+/g, '').toLowerCase()
-  return normalized === 'จอง'
+function parseBookingMenuRequest(text, bookTrigger = 'จอง') {
+  return matchesLineTrigger(text, bookTrigger)
 }
 
-function parseSlotAvailabilityRequest(text) {
-  const trimmed = String(text || '').trim()
-  if (!trimmed) return false
-  const normalized = trimmed.replace(/\s+/g, '').toLowerCase()
-  return normalized === 'คิวว่าง'
+function parseSlotAvailabilityRequest(text, slotsTrigger = 'คิวว่าง') {
+  return matchesLineTrigger(text, slotsTrigger)
 }
 
 function canStartLineBookingFromSession(session) {
@@ -235,13 +234,16 @@ function parseSlotChoice(text, offers) {
   return parseListChoice(text, offers)
 }
 
-function looksLikeBookingFlowKeyword(text) {
+function looksLikeBookingFlowKeyword(text, triggers = {}) {
   const t = String(text || '').trim()
   if (!t) return false
+  const bookTrigger = triggers.book || 'จอง'
+  const slotsTrigger = triggers.slots || 'คิวว่าง'
+  const servicesTrigger = triggers.services || 'บริการ'
   return (
-    parseBookingMenuRequest(t) ||
-    parseSlotAvailabilityRequest(t) ||
-    parseServicesMenuRequest(t) ||
+    parseBookingMenuRequest(t, bookTrigger) ||
+    parseSlotAvailabilityRequest(t, slotsTrigger) ||
+    parseServicesMenuRequest(t, servicesTrigger) ||
     parseBookingConfirmRequest(t) ||
     parseBookingEditRequest(t)
   )
@@ -328,7 +330,7 @@ async function createLineBookingRecord(pool, shopId, userId, offer, optionIds) {
     const existing = bookingRowToMinutes(row, slotHours)
     return rangesOverlap(slot.startM, slot.endM, existing.startM, existing.endM)
   })
-  if (hasOverlap) return { error: 'เวลานี้เพิ่งถูกจองแล้ว กรุณาพิมพ์ จอง ใหม่เพื่อเลือกเวลาอื่น' }
+  if (hasOverlap) return { error: 'เวลานี้เพิ่งถูกจองแล้ว' }
 
   const blocked = await pool.query(
     `SELECT id, start_hour, end_hour, is_full_day FROM booking_blocks WHERE shop_id = $1 AND block_date = $2`,
@@ -405,15 +407,18 @@ async function buildPaymentReplyMessages(pool, shopId, booking) {
     }
   }
 
-  const lines = [
-    'จองคิวแล้ว — สถานะรอชำระเงิน',
-    '',
-    `📅 ${dateLabel} ${start}–${end}`,
-  ]
+  const [statusLine, howToPay, slipHint, footer] = await Promise.all([
+    lineCustomerBotText(pool, shopId, 'payment_status_line'),
+    lineCustomerBotText(pool, shopId, 'payment_how_to_pay'),
+    lineCustomerBotText(pool, shopId, 'payment_slip_hint'),
+    lineCustomerBotText(pool, shopId, 'payment_footer'),
+  ])
+
+  const lines = [statusLine, '', `📅 ${dateLabel} ${start}–${end}`]
   if (servicesLabel) {
     lines.push(`🛎 ${servicesLabel}`)
   }
-  lines.push(amountLine, '', 'วิธีชำระเงิน — โอนตามด้านล่าง', '')
+  lines.push(amountLine, '', howToPay, '')
   if (unpaidExpire.enabled) {
     lines.push(
       `⏱ กรุณาชำระภายใน ${unpaidExpire.expireHours} ชม. (เวลาที่สาขากำหนด)`
@@ -421,12 +426,7 @@ async function buildPaymentReplyMessages(pool, shopId, booking) {
   } else {
     lines.push('⏱ กรุณาชำระภายในเวลาที่สาขากำหนด')
   }
-  lines.push(
-    '',
-    'โอนแล้วส่งสลิปในแชทนี้ได้ — ร้านจะตรวจและยืนยัน',
-    '',
-    '✅ ขั้นตอนจองในแชทจบแล้ว พิมพ์ จอง เพื่อจองคิวใหม่ได้เลย'
-  )
+  lines.push('', slipHint, '', footer)
 
   const messages = []
   const qrUrl = absolutePublicUrl(ui.ui_kshop_qr_url || '')
@@ -463,8 +463,8 @@ function formatChoiceListHeader({ title, exampleLine, multiHint }) {
   return lines
 }
 
-function formatSlotAvailabilityList(offers) {
-  const lines = ['คิวว่าง', '']
+function formatSlotAvailabilityList(offers, title = 'คิวว่าง') {
+  const lines = [title, '']
   for (const o of offers) {
     lines.push(`${o.key}) ${o.label}`)
   }
@@ -507,30 +507,35 @@ async function handleLineCustomerBookingMessage(pool, {
   text,
 }) {
   let session = await getLineBookingSession(pool, shopId, lineUserId)
+  const botSettings = await getLineCustomerBotSettings(pool, shopId)
+  const triggers = botSettings.triggers || {}
+  const bot = (key, vars = {}) =>
+    lineCustomerBotText(pool, shopId, key, { shop: shopName, ...vars })
 
   if (parseBookingCancelRequest(text)) {
     if (!isActiveBookingSession(session)) {
       return null
     }
     await clearLineBookingSession(pool, shopId, lineUserId)
-    return { text: 'ยกเลิกการจองแล้ว' }
+    return { text: await bot('booking_cancelled') }
   }
 
-  if (parseSlotAvailabilityRequest(text)) {
+  if (parseSlotAvailabilityRequest(text, triggers.slots)) {
     const offers = await collectLineBookingSlotOffers(pool, shopId)
     if (!offers.length) {
-      return { text: 'คิวช่วงนี้เต็มแล้ว' }
+      return { text: await bot('slots_full') }
     }
-    return { text: formatSlotAvailabilityList(offers) }
+    const title = await bot('slots_available_title')
+    return { text: formatSlotAvailabilityList(offers, title) }
   }
 
-  if (parseBookingMenuRequest(text) && canStartLineBookingFromSession(session)) {
+  if (parseBookingMenuRequest(text, triggers.book) && canStartLineBookingFromSession(session)) {
     if (session) {
       await clearLineBookingSession(pool, shopId, lineUserId)
     }
     const offers = await collectLineBookingSlotOffers(pool, shopId)
     if (!offers.length) {
-      return { text: 'คิวช่วงนี้เต็มแล้ว' }
+      return { text: await bot('slots_full') }
     }
     await upsertLineBookingSession(pool, shopId, lineUserId, {
       step: 'await_name',
@@ -543,7 +548,7 @@ async function handleLineCustomerBookingMessage(pool, {
       last_booking_id: null,
     })
     return {
-      text: `จองที่ ${shopName}\n\nกรุณาพิมพ์ชื่อผู้จอง\n\nพิมพ์ ยกเลิก เพื่อยกเลิก`,
+      text: await bot('booking_start'),
     }
   }
 
@@ -553,8 +558,9 @@ async function handleLineCustomerBookingMessage(pool, {
 
   if (session.step === 'await_name') {
     const name = String(text || '').trim()
-    if (looksLikeBookingFlowKeyword(name)) {
-      return { text: 'กรุณาพิมพ์ชื่อผู้จองจริง (ไม่ใช่คำสั่ง เช่น จอง / บริการ / ยืนยัน)' }
+    if (looksLikeBookingFlowKeyword(name, triggers)) {
+      const examples = [triggers.book || 'จอง', triggers.services || 'บริการ', 'ยืนยัน'].join(' / ')
+      return { text: `กรุณาพิมพ์ชื่อผู้จองจริง (ไม่ใช่คำสั่ง เช่น ${examples})` }
     }
     if (parseCustomerPhoneFromText(name)) {
       return { text: 'กรุณาพิมพ์ชื่อก่อน — เบอร์โทรจะถามในขั้นถัดไป' }
@@ -566,7 +572,7 @@ async function handleLineCustomerBookingMessage(pool, {
       step: 'await_phone',
       customer_name: name,
     })
-    return { text: 'กรุณาพิมพ์เบอร์โทรที่ใช้ติดต่อ (10 หลัก)' }
+    return { text: await bot('booking_ask_phone') }
   }
 
   if (session.step === 'await_phone') {
