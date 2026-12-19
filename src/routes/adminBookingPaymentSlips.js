@@ -12,6 +12,7 @@ const { getBookingSlipRetentionDays } = require('../utils/bookingPaymentSlipSett
 const { getUnpaidExpireSettings, isBookingExpired, expireUnpaidBookings } = require('../utils/unpaidExpire')
 const { notifyBookingPaidChat } = require('../utils/bookingChatNotify')
 const { emitBookingChanged } = require('../utils/bookingEvents')
+const { syncBookingLotteryTicketSafe } = require('../utils/prizeLotteryBookingTickets')
 
 const SLIP_LIST_SQL = `
   SELECT
@@ -78,6 +79,8 @@ async function confirmBookingPayment(pool, shopId, bookingId, reviewerUserId) {
   if (result.rowCount === 0) {
     return { error: 'ไม่พบคิวที่รอยืนยันชำระเงิน', status: 404 }
   }
+
+  await syncBookingLotteryTicketSafe(pool, shopId, bookingId)
 
   emitBookingChanged(shopId, {
     type: 'payment_confirmed',

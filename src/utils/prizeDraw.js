@@ -1,4 +1,5 @@
 const crypto = require('crypto')
+const { normalizeTicketSource } = require('./prizeLotteryBookingTickets')
 
 const KINDS = ['wheel', 'egg', 'lottery', 'slot']
 const SLOT_BETS = [10, 50, 100]
@@ -108,11 +109,15 @@ function normalizePrizeGameInput(body = {}) {
     })
     const chanceTotal = prizes.reduce((sum, row) => sum + row.weight, 0)
     if (chanceTotal !== 100) throw httpError('โอกาสออกรวมกันต้องได้ 100%', 400)
-    return { kind, playCost, endsAt, prizes }
+    return { kind, playCost, endsAt, prizes, ticketSource: 'points' }
   }
-  if (!Number.isInteger(playCost) || playCost < 1) throw httpError('กำหนดแต้มต่อการเล่นอย่างน้อย 1', 400)
-  const limited = kind === 'egg'
   const isLottery = kind === 'lottery'
+  const ticketSource = isLottery ? normalizeTicketSource(body.ticket_source) : 'points'
+  const fromBookings = ticketSource === 'booking'
+  if (!fromBookings && (!Number.isInteger(playCost) || playCost < 1)) {
+    throw httpError('กำหนดแต้มต่อการเล่นอย่างน้อย 1', 400)
+  }
+  const limited = kind === 'egg'
   const minPrizes = kind === 'wheel' ? 2 : 1
   if (rawPrizes.length < minPrizes || rawPrizes.length > 8) {
     throw httpError(kind === 'wheel' ? 'ใส่รางวัล 2 ถึง 8 รายการ' : 'ใส่รางวัล 1 ถึง 8 รายการ', 400)
@@ -166,7 +171,8 @@ function normalizePrizeGameInput(body = {}) {
   const chanceTotal = prizes.reduce((sum, item) => sum + item.weight, 0)
   if (limited && chanceTotal > 100) throw httpError('โอกาสออกรวมกันต้องไม่เกิน 100%', 400)
   if (!limited && !isLottery && chanceTotal !== 100) throw httpError('โอกาสออกรวมกันต้องได้ 100%', 400)
-  return { kind, playCost, endsAt, prizes }
+  const storedPlayCost = Number.isInteger(playCost) && playCost >= 1 ? playCost : 1
+  return { kind, playCost: storedPlayCost, endsAt, prizes, ticketSource }
 }
 
 function pickLimitedPrize(prizes, random = Math.random) {
@@ -524,7 +530,7 @@ async function playSlotSpin(client, { shopId, userId, game, prizes, bet, random 
 async function playPrizeDraw(client, { shopId, userId, game, prizes, random, bet }) {
   const locked = await client.query(
     `
-      SELECT id, kind, status, ends_at, play_cost, drawn_at
+      SELECT id, kind, status, ends_at, play_cost, drawn_at, ticket_source
       FROM prize_games
       WHERE id = $1 AND shop_id = $2
       FOR UPDATE
@@ -539,6 +545,9 @@ async function playPrizeDraw(client, { shopId, userId, game, prizes, random, bet
   if (kind === 'slot') return playSlotSpin(client, { shopId, userId, game: current, prizes, bet, random })
   if (kind === 'lottery') {
     if (current.drawn_at) throw httpError('ออกรางวัลแล้ว', 400)
+    if (current.ticket_source === 'booking') {
+      throw httpError('รอบนี้ได้ลอตเตอรี่จากการจองที่ชำระเงินแล้วเท่านั้น ใช้แต้มซื้อไม่ได้', 400)
+    }
     return issueLotteryTicket(client, { shopId, userId, game: current, random })
   }
   const limited = kind === 'egg'

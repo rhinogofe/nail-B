@@ -62,6 +62,7 @@ const {
   DEFAULT_TEMPLATES: LINE_CUSTOMER_BOT_DEFAULT_TEMPLATES,
   LineCustomerBotValidationError,
 } = require('../utils/lineCustomerBotSettings')
+const { syncBookingLotteryTicketSafe } = require('../utils/prizeLotteryBookingTickets')
 const { isCentralLineBotEnabled } = require('../utils/lineBotMode')
 const { notifyShopNewBooking } = require('../utils/bookingLineNotify')
 const { notifyAdminNewBookingChat, notifyBookingCancelledChat, notifyBookingPaidChat } = require('../utils/bookingChatNotify')
@@ -837,6 +838,8 @@ router.post('/bookings', async (req, res) => {
       return { booking: await fetchAdminBookingWithOptions(client, shopId, bookingId), awardedPoints }
     })
 
+    await syncBookingLotteryTicketSafe(getPool(), shopId, booking.booking.id)
+
     const doneMsg =
       booking.awardedPoints > 0
         ? `บันทึกคิวย้อนหลังแล้ว (+${booking.awardedPoints} แต้ม)`
@@ -983,6 +986,8 @@ router.patch('/bookings/:id/restore', async (req, res) => {
       }
     })
 
+    await syncBookingLotteryTicketSafe(getPool(), shopId, req.params.id)
+
     const message =
       targetStatus === 'pending'
         ? 'คืนสถานะจองแล้ว (ชำระแล้ว / รอให้บริการ)'
@@ -1066,6 +1071,7 @@ router.patch('/bookings/:id/cancel-paid', async (req, res) => {
 
     const { deletePaymentSlipByBookingId } = require('../utils/bookingPaymentSlips')
     await deletePaymentSlipByBookingId(pool, req.params.id)
+    await syncBookingLotteryTicketSafe(pool, shopId, req.params.id)
 
     res.json({
       success: true,
@@ -2683,6 +2689,7 @@ router.patch('/bookings/:id/confirm-payment', async (req, res) => {
 
     const { markBookingSlipConfirmed } = require('../utils/bookingPaymentSlips')
     await markBookingSlipConfirmed(pool, req.params.id, req.user?.id ?? null)
+    await syncBookingLotteryTicketSafe(pool, shopId, req.params.id)
 
     res.json({ success: true, message: 'ยืนยันชำระเงินแล้ว คิวพร้อมให้บริการ' })
     emitBookingChanged(shopId, {
@@ -2731,6 +2738,7 @@ router.patch('/bookings/:id/revert-payment', async (req, res) => {
 
     const { deletePaymentSlipByBookingId } = require('../utils/bookingPaymentSlips')
     await deletePaymentSlipByBookingId(pool, req.params.id)
+    await syncBookingLotteryTicketSafe(pool, shopId, req.params.id)
 
     res.json({
       success: true,

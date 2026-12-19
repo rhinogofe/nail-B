@@ -12,6 +12,7 @@ const { finalizeBookingSlotWithServices } = require('../utils/bookingServiceDura
 const { notifyShopNewBooking } = require('../utils/bookingLineNotify')
 const { notifyAdminNewBookingChat, notifyBookingCancelledChat, notifyAdminPaymentSlipChat, notifyBookingPaidChat } = require('../utils/bookingChatNotify')
 const { emitBookingChanged, attachShopEventStream } = require('../utils/bookingEvents')
+const { syncBookingLotteryTicketSafe } = require('../utils/prizeLotteryBookingTickets')
 const { getShopHours, validateBookingSlot, getDayHoursForDate, getDayHoursBetween } = require('../utils/bookingHours')
 const { getDayClosureStatus } = require('../utils/bookingDayClosures')
 const { getBookingSlotHours, bookingEndHour, normalizeBookingDisplayMode } = require('../utils/bookingSlotHours')
@@ -787,6 +788,7 @@ router.post('/:id/pay-with-membership', auth, async (req, res) => {
       `SELECT id, booking_date FROM bookings WHERE id = $1 AND shop_id = $2`,
       [req.params.id, shopId]
     )
+    await syncBookingLotteryTicketSafe(pool, shopId, req.params.id)
     res.json({
       success: true,
       message: result.paid_via === 'membership_visits'

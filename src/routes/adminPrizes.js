@@ -2,6 +2,7 @@ const router = require('express').Router()
 const { getPool, withTransaction } = require('../db/pool')
 const { isShopFeatureOn } = require('../utils/shopFeatureFlags')
 const { normalizePrizeGameInput, drawLottery } = require('../utils/prizeDraw')
+const { TICKET_SOURCES } = require('../utils/prizeLotteryBookingTickets')
 
 async function assertPrizeDrawOn(pool, shopId) {
   const on = await isShopFeatureOn(pool, shopId, 'feat_prize_draw')
@@ -26,7 +27,7 @@ async function expireGame(pool, shopId) {
 async function loadGameBundle(pool, shopId, gameId) {
   const gameRes = await pool.query(
     `
-      SELECT id, kind, play_cost, ends_at, status, created_at, drawn_at, winning_number, winning_prize_id
+      SELECT id, kind, play_cost, ends_at, status, created_at, drawn_at, winning_number, winning_prize_id, ticket_source
       FROM prize_games
       WHERE id = $1 AND shop_id = $2
       LIMIT 1
@@ -48,7 +49,8 @@ async function loadGameBundle(pool, shopId, gameId) {
   const playRes = await pool.query(
     `
       SELECT p.prize_name, p.points_spent, p.points_won, p.created_at, p.ticket_number, p.lottery_result,
-             p.reward_type, p.coupon_code, p.coupon_discount_percent, p.coupon_expires_at, u.name AS user_name
+             p.reward_type, p.coupon_code, p.coupon_discount_percent, p.coupon_expires_at, u.name AS user_name,
+             (p.booking_id IS NOT NULL) AS from_booking
       FROM prize_plays p
       JOIN users u ON u.id = p.user_id
       WHERE p.game_id = $1
@@ -66,7 +68,7 @@ router.get('/current', async (req, res) => {
     await expireGame(pool, req.shop.id)
     const gameRes = await pool.query(
       `
-        SELECT id, kind, play_cost, ends_at, status, created_at, drawn_at, winning_number, winning_prize_id
+        SELECT id, kind, play_cost, ends_at, status, created_at, drawn_at, winning_number, winning_prize_id, ticket_source
         FROM prize_games
         WHERE shop_id = $1 AND status = 'active'
         ORDER BY created_at DESC
@@ -178,11 +180,11 @@ router.post('/games', async (req, res) => {
     }
     const game = await client.query(
       `
-        INSERT INTO prize_games (shop_id, kind, play_cost, ends_at, status)
-        VALUES ($1, $2, $3, $4, 'active')
-        RETURNING id, kind, play_cost, ends_at, status
+        INSERT INTO prize_games (shop_id, kind, play_cost, ends_at, status, ticket_source)
+        VALUES ($1, $2, $3, $4, 'active', $5)
+        RETURNING id, kind, play_cost, ends_at, status, ticket_source
       `,
-      [req.shop.id, input.kind, input.playCost, input.endsAt.toISOString()]
+      [req.shop.id, input.kind, input.playCost, input.endsAt.toISOString(), input.ticketSource]
     )
     for (const prize of input.prizes) {
       await client.query(
@@ -254,6 +256,39 @@ router.post('/games/:id/cancel', async (req, res) => {
   }
 })
 
+router.patch('/games/:id/ticket-source', async (req, res) => {
+  try {
+    const pool = getPool()
+    await assertPrizeDrawOn(pool, req.shop.id)
+    const source = req.body?.ticket_source
+    if (!TICKET_SOURCES.includes(source)) {
+      return res.status(400).json({ error: 'เลือกโหมดแต้มซื้อ หรือได้จากคิวที่ชำระแล้ว' })
+    }
+    const result = await pool.query(
+      `
+        UPDATE prize_games
+        SET ticket_source = $3
+        WHERE id = $1 AND shop_id = $2 AND status = 'active' AND kind = 'lottery' AND drawn_at IS NULL
+        RETURNING id, ticket_source
+      `,
+      [req.params.id, req.shop.id, source]
+    )
+    if (!result.rows[0]) {
+      return res.status(404).json({ error: 'ไม่พบลอตเตอรี่ที่เปิดอยู่และยังไม่ออกรางวัล' })
+    }
+    res.json({
+      success: true,
+      ticket_source: result.rows[0].ticket_source,
+      message: source === 'booking'
+        ? 'เปิดแล้ว ลูกค้าได้ลอตเตอรี่เมื่อคิวยืนยันชำระ'
+        : 'ปิดแล้ว ลูกค้ากลับไปใช้แต้มซื้อลอตเตอรี่',
+    })
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message })
+    res.status(500).json({ error: err.message })
+  }
+})
+
 router.patch('/games/:id', async (req, res) => {
   const pool = getPool()
   const client = await pool.connect()
@@ -262,7 +297,7 @@ router.patch('/games/:id', async (req, res) => {
     await client.query('BEGIN')
     const gameRes = await client.query(
       `
-        SELECT id, kind, play_cost, ends_at, status, drawn_at
+        SELECT id, kind, play_cost, ends_at, status, drawn_at, ticket_source
         FROM prize_games
         WHERE id = $1 AND shop_id = $2
         FOR UPDATE
@@ -283,14 +318,15 @@ router.patch('/games/:id', async (req, res) => {
     const input = normalizePrizeGameInput({
       ...req.body,
       kind: game.kind,
+      ticket_source: req.body?.ticket_source ?? game.ticket_source,
     })
     await client.query(
       `
         UPDATE prize_games
-        SET play_cost = $3, ends_at = $4
+        SET play_cost = $3, ends_at = $4, ticket_source = $5
         WHERE id = $1 AND shop_id = $2 AND status = 'active'
       `,
-      [game.id, req.shop.id, input.playCost, input.endsAt.toISOString()]
+      [game.id, req.shop.id, input.playCost, input.endsAt.toISOString(), input.ticketSource]
     )
 
     const existingRes = await client.query(

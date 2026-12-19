@@ -33,7 +33,7 @@ async function loadActiveGame(pool, shopId) {
   await expireGame(pool, shopId)
   const gameRes = await pool.query(
     `
-      SELECT id, kind, play_cost, ends_at, status, drawn_at, winning_number
+      SELECT id, kind, play_cost, ends_at, status, drawn_at, winning_number, ticket_source
       FROM prize_games
       WHERE shop_id = $1 AND status = 'active'
       LIMIT 1
@@ -66,7 +66,8 @@ router.get('/current', async (req, res) => {
       ? await pool.query(
         `
           SELECT prize_name, points_spent, points_won, created_at, ticket_number, lottery_result, game_id,
-                 reward_type, coupon_code, coupon_discount_percent, coupon_expires_at
+                 reward_type, coupon_code, coupon_discount_percent, coupon_expires_at,
+                 (booking_id IS NOT NULL) AS from_booking
           FROM prize_plays
           WHERE shop_id = $1 AND user_id = $2 AND game_id = $3
           ORDER BY created_at DESC

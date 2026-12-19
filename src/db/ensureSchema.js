@@ -841,6 +841,11 @@ async function ensureSchema() {
     CREATE UNIQUE INDEX IF NOT EXISTS ux_prize_plays_game_ticket
       ON prize_plays (game_id, ticket_number)
       WHERE ticket_number IS NOT NULL;
+    ALTER TABLE prize_games ADD COLUMN IF NOT EXISTS ticket_source TEXT NOT NULL DEFAULT 'points';
+    ALTER TABLE prize_plays ADD COLUMN IF NOT EXISTS booking_id UUID REFERENCES bookings(id) ON DELETE SET NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS ux_prize_plays_game_booking
+      ON prize_plays (game_id, booking_id)
+      WHERE booking_id IS NOT NULL;
   `)
 
   await pool.query(`
